@@ -23,7 +23,7 @@ Files are saved in `sdmc:/panes95/`.
 
 ## Install
 1. You need a 3DS with custom firmware and the Homebrew Launcher.
-2. Copy `panes95.3dsx` to `sdmc:/3ds/` on your SD card.
+2. Download [`panes95.3dsx`](panes95.3dsx) from this repository and copy it to `sdmc:/3ds/` on your SD card.
 3. Open it from the Homebrew Launcher.
 
 Sounds need `sdmc:/3ds/dspfirm.cdc`, which DSP1 creates. Without it the app works, just with no sound.
