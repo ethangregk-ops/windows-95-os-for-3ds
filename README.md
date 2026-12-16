@@ -28,6 +28,30 @@ Files are saved in `sdmc:/panes95/`.
 
 Sounds need `sdmc:/3ds/dspfirm.cdc`, which DSP1 creates. Without it the app works, just with no sound.
 
+## Themes (use your own boot screens, icons and sounds)
+Put files in `sdmc:/panes95/theme/` on your SD card and Panes 95 uses them in place of its built-in ones. Every file is optional.
+
+| File | What it replaces |
+|---|---|
+| `name.txt` | The system name shown everywhere (first line, e.g. `My OS 98`) |
+| `bios.txt` | The BIOS boot text (see below) |
+| `bios_logo.png` | Logo in the top-right corner of the BIOS screen |
+| `bios_badge.png` | Small logo next to the first two BIOS lines |
+| `boot.png` | The splash screen (shown stretched to 400×240, with the moving bar on top) |
+| `shutdown.png` | The "please wait while your computer shuts down" screen |
+| `safe.png` | The "safe to turn off" screen |
+| `startup.wav`, `shutdown.wav`, `ding.wav`, `tada.wav` | Startup, shutdown, error and Mines win sounds |
+| `icons/<name>.png` | An icon (32×32 works best); `icons/<name>_16.png` is used for small 16×16 spots |
+
+Images can be PNG, BMP, JPG or GIF (first frame). WAVs can be 8- or 16-bit PCM, mono or stereo, any sample rate, up to 30 seconds.
+
+Icon names: `computer`, `recycle`, `notepad`, `paint`, `mines`, `calc`, `clock`, `folder`, `file`, `textfile`, `drive`, `floppy`, `start`, `shutdown`, `settings`, `help`, `programs`, `documents`, `pencil`, `brush`, `eraser`, `bucket`, `flag`, `printer`.
+
+In `bios.txt`, each line is shown one after another in a fixed-width font. These tokens are filled in:
+`{MEM}` (a counting memory test), `{CPU}`, `{DATE}`, `{SD}` and `{NAME}`. Lines after a line that reads `--bottom--` are pinned to the bottom of the screen.
+
+Theme files stay on your SD card. Don't commit copyrighted artwork or sounds to this repository.
+
 ## Build
 Use devkitPro (devkitARM, libctru, citro2d):
 ```bash
@@ -37,4 +61,4 @@ Or with Docker:
 ```bash
 docker run --rm -v $PWD:/src -w /src devkitpro/devkitarm make
 ```
-All graphics and sounds are generated in code (`source/main.c`), so the build needs no assets.
+All default graphics and sounds are generated in code (`source/main.c`), so the build needs no assets. Image loading uses the public-domain [stb_image](https://github.com/nothings/stb) (`include/stb_image.h`).

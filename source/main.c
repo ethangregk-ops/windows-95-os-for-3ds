@@ -5,7 +5,9 @@
  * Top screen:    boot / shutdown screens, a system monitor, and large previews of
  *                Paint and Notepad when they are the active window.
  *
- * All graphics (icons, logo) and sounds are generated in code - no asset files.
+ * All graphics (icons, logo) and sounds are generated in code - no asset files are
+ * needed. Optional theme files in sdmc:/panes95/theme/ replace them at runtime
+ * (see README.md).
  */
 #define _GNU_SOURCE
 #include <3ds.h>
@@ -19,6 +21,17 @@
 #include <math.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <ctype.h>
+
+#define STBI_ONLY_PNG
+#define STBI_ONLY_BMP
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_GIF
+#define STB_IMAGE_IMPLEMENTATION
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "stb_image.h"
+#pragma GCC diagnostic pop
 
 #define TOP_W   400
 #define BOT_W   320
@@ -43,6 +56,9 @@
 #define S_SM  0.36f
 
 #define DATA_DIR "sdmc:/panes95"
+#define THEME_DIR DATA_DIR "/theme"
+
+static char g_osName[40] = "Panes 95";
 
 /* ------------------------------------------------------------------ globals */
 static C3D_RenderTarget *g_top, *g_bot;
@@ -97,6 +113,8 @@ static void playNotes(const float *freq, const float *start, int n, float dur, f
 {
     if (!g_audio) return;
     ndspChnWaveBufClear(0);
+    ndspChnSetRate(0, SND_RATE);
+    ndspChnSetFormat(0, NDSP_FORMAT_MONO_PCM16);
     int N = (int)(dur * SND_RATE);
     if (N > SND_MAX) N = SND_MAX;
     int fadeN = SND_RATE / 10;
@@ -122,26 +140,98 @@ static void playNotes(const float *freq, const float *start, int n, float dur, f
     ndspChnWaveBufAdd(0, &g_wave);
 }
 
+/* WAV files from the theme folder (PCM 8/16-bit, mono/stereo, any rate) */
+typedef struct { s16 *data; u32 frames; int ch; int rate; } Snd;
+enum { SF_STARTUP, SF_SHUTDOWN, SF_DING, SF_TADA, SF_COUNT };
+static Snd g_sndFile[SF_COUNT];
+static bool loadWav(Snd *out, const char *path)
+{
+    memset(out, 0, sizeof(*out));
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 44 || sz > 16 * 1024 * 1024) { fclose(f); return false; }
+    u8 *d = malloc(sz);
+    if (!d || fread(d, 1, sz, f) != (size_t)sz) { fclose(f); free(d); return false; }
+    fclose(f);
+    bool ok = false;
+    if (!memcmp(d, "RIFF", 4) && !memcmp(d + 8, "WAVE", 4)) {
+        int fmt = 0, ch = 0, rate = 0, bits = 0;
+        u8 *data = NULL;
+        u32 dlen = 0;
+        long i = 12;
+        while (i + 8 <= sz) {
+            u32 n = d[i + 4] | (d[i + 5] << 8) | (d[i + 6] << 16) | ((u32)d[i + 7] << 24);
+            u8 *c = d + i + 8;
+            if (!memcmp(d + i, "fmt ", 4) && n >= 16) {
+                fmt = c[0] | (c[1] << 8);
+                ch = c[2] | (c[3] << 8);
+                rate = c[4] | (c[5] << 8) | (c[6] << 16) | ((u32)c[7] << 24);
+                bits = c[14] | (c[15] << 8);
+            } else if (!memcmp(d + i, "data", 4)) {
+                data = c;
+                dlen = n;
+                if (i + 8 + (long)dlen > sz) dlen = sz - i - 8;
+            }
+            i += 8 + n + (n & 1);
+        }
+        if (data && (fmt == 1 || fmt == 0xFFFE) && (ch == 1 || ch == 2) && (bits == 8 || bits == 16) && rate > 0) {
+            u32 frames = dlen / (ch * bits / 8);
+            u32 maxFrames = (u32)rate * 30; /* cap at 30 seconds */
+            if (frames > maxFrames) frames = maxFrames;
+            s16 *buf = linearAlloc(frames * ch * sizeof(s16));
+            if (buf && frames) {
+                for (u32 k = 0; k < frames * ch; k++)
+                    buf[k] = bits == 8 ? (s16)(((int)data[k] - 128) << 8) : (s16)(data[k * 2] | (data[k * 2 + 1] << 8));
+                DSP_FlushDataCache(buf, frames * ch * sizeof(s16));
+                out->data = buf; out->frames = frames; out->ch = ch; out->rate = rate;
+                ok = true;
+            } else if (buf) linearFree(buf);
+        }
+    }
+    free(d);
+    return ok;
+}
+static bool playSnd(int id)
+{
+    Snd *s = &g_sndFile[id];
+    if (!g_audio || !s->data) return false;
+    ndspChnWaveBufClear(0);
+    ndspChnSetRate(0, s->rate);
+    ndspChnSetFormat(0, s->ch == 2 ? NDSP_FORMAT_STEREO_PCM16 : NDSP_FORMAT_MONO_PCM16);
+    memset(&g_wave, 0, sizeof(g_wave));
+    g_wave.data_vaddr = s->data;
+    g_wave.nsamples = s->frames;
+    ndspChnWaveBufAdd(0, &g_wave);
+    return true;
+}
+
 static void sndStartup(void)
 {
+    if (playSnd(SF_STARTUP)) return;
     static const float f[] = {207.65f, 311.13f, 415.30f, 523.25f, 622.25f, 830.61f};
     static const float s[] = {0.00f, 0.16f, 0.32f, 0.48f, 0.64f, 0.90f};
     playNotes(f, s, 6, 2.9f, 1.6f);
 }
 static void sndShutdown(void)
 {
+    if (playSnd(SF_SHUTDOWN)) return;
     static const float f[] = {622.25f, 523.25f, 415.30f, 311.13f, 207.65f};
     static const float s[] = {0.0f, 0.2f, 0.4f, 0.6f, 0.8f};
     playNotes(f, s, 5, 2.4f, 2.0f);
 }
 static void sndDing(void)
 {
+    if (playSnd(SF_DING)) return;
     static const float f[] = {880.0f, 659.25f};
     static const float s[] = {0.0f, 0.09f};
     playNotes(f, s, 2, 0.7f, 6.0f);
 }
 static void sndTada(void)
 {
+    if (playSnd(SF_TADA)) return;
     static const float f[] = {523.25f, 659.25f, 783.99f, 1046.5f};
     static const float s[] = {0.0f, 0.08f, 0.16f, 0.24f};
     playNotes(f, s, 4, 1.2f, 3.5f);
@@ -154,6 +244,64 @@ static inline u32 tileOff(u32 x, u32 y, u32 w)
             ((x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3)));
 }
 static inline u32 texCol(u8 r, u8 g, u8 b, u8 a) { return ((u32)r << 24) | ((u32)g << 16) | ((u32)b << 8) | a; }
+
+/* pictures loaded from the theme folder */
+typedef struct { C3D_Tex tex; Tex3DS_SubTexture sub; bool ok; int w, h; } Pic;
+static bool loadPic(Pic *p, const char *path)
+{
+    memset(p, 0, sizeof(*p));
+    int w, h, n;
+    u8 *d = stbi_load(path, &w, &h, &n, 4);
+    if (!d) return false;
+    int step = 1; /* downscale anything bigger than the GPU's 1024 limit */
+    while (w / step > 1024 || h / step > 1024) step++;
+    int dw = w / step, dh = h / step;
+    int tw = 8, th = 8;
+    while (tw < dw) tw <<= 1;
+    while (th < dh) th <<= 1;
+    if (!C3D_TexInit(&p->tex, tw, th, GPU_RGBA8)) { stbi_image_free(d); return false; }
+    u32 *px = (u32 *)p->tex.data;
+    memset(px, 0, tw * th * 4);
+    for (int y = 0; y < dh; y++)
+        for (int x = 0; x < dw; x++) {
+            const u8 *c = d + ((y * step) * w + x * step) * 4;
+            px[tileOff(x, y, tw)] = texCol(c[0], c[1], c[2], c[3]);
+        }
+    stbi_image_free(d);
+    C3D_TexFlush(&p->tex);
+    C3D_TexSetFilter(&p->tex, GPU_LINEAR, GPU_LINEAR);
+    p->sub.width = dw;
+    p->sub.height = dh;
+    p->sub.left = 0;
+    p->sub.top = 1.0f;
+    p->sub.right = (float)dw / tw;
+    p->sub.bottom = 1.0f - (float)dh / th;
+    p->w = dw;
+    p->h = dh;
+    p->ok = true;
+    return true;
+}
+/* tries name.png, name.bmp, name.jpg, name.gif in the theme folder */
+static bool loadThemePic(Pic *p, const char *name)
+{
+    static const char *ext[] = {"png", "bmp", "jpg", "gif"};
+    char path[160];
+    for (int i = 0; i < 4; i++) {
+        snprintf(path, sizeof(path), THEME_DIR "/%s.%s", name, ext[i]);
+        if (loadPic(p, path)) return true;
+    }
+    return false;
+}
+static void drawPic(Pic *p, float x, float y, float w, float h)
+{
+    C2D_Image img = {&p->tex, &p->sub};
+    C2D_DrawImageAt(img, x, y, 0.5f, NULL, w / p->w, h / p->h);
+}
+static void drawPicFit(Pic *p, float x, float y, float bw, float bh)
+{
+    float s = fminf(bw / p->w, bh / p->h);
+    drawPic(p, x + (bw - p->w * s) / 2, y + (bh - p->h * s) / 2, p->w * s, p->h * s);
+}
 
 /* ------------------------------------------------------------------ icons */
 enum {
@@ -288,6 +436,12 @@ static const char *ICONART[IC_COUNT][16] = {
 
 static C3D_Tex g_iconTex;
 static Tex3DS_SubTexture g_iconSub[IC_COUNT];
+/* theme/icons/<name>.png replaces an icon; <name>_16.png is used for small sizes */
+static const char *ICON_NAMES[IC_COUNT] = {
+    "computer", "recycle", "notepad", "paint", "mines", "calc", "clock", "folder",
+    "file", "textfile", "drive", "floppy", "start", "shutdown", "settings", "help",
+    "programs", "documents", "pencil", "brush", "eraser", "bucket", "flag", "printer"};
+static Pic g_icoBig[IC_COUNT], g_icoSmall[IC_COUNT];
 
 static u32 artColor(char c)
 {
@@ -337,18 +491,24 @@ static void buildIcons(void)
     C3D_TexFlush(&g_iconTex);
 }
 
-static void drawIcon(int id, float x, float y, float sc)
-{
-    C2D_Image img = {&g_iconTex, &g_iconSub[id]};
-    C2D_DrawImageAt(img, x, y, Z, NULL, sc, sc);
-}
 static void drawIconTint(int id, float x, float y, float sc, u32 col, float amt)
 {
+    C2D_ImageTint tint, *tp = NULL;
+    if (amt > 0) { C2D_PlainImageTint(&tint, col, amt); tp = &tint; }
+    Pic *p = NULL;
+    if (sc <= 1 && g_icoSmall[id].ok) p = &g_icoSmall[id];
+    else if (g_icoBig[id].ok) p = &g_icoBig[id];
+    else if (g_icoSmall[id].ok) p = &g_icoSmall[id];
+    if (p) {
+        float s = 16 * sc / (p->w > p->h ? p->w : p->h);
+        C2D_Image img = {&p->tex, &p->sub};
+        C2D_DrawImageAt(img, x, y, Z, tp, s, s);
+        return;
+    }
     C2D_Image img = {&g_iconTex, &g_iconSub[id]};
-    C2D_ImageTint tint;
-    C2D_PlainImageTint(&tint, col, amt);
-    C2D_DrawImageAt(img, x, y, Z, &tint, sc, sc);
+    C2D_DrawImageAt(img, x, y, Z, tp, sc, sc);
 }
+static void drawIcon(int id, float x, float y, float sc) { drawIconTint(id, x, y, sc, 0, 0); }
 
 /* ------------------------------------------------------------------ draw helpers */
 static void fill(float x, float y, float w, float h, u32 c)
@@ -797,7 +957,7 @@ static void exOpenEnt(int i)
         return;
     }
     char msg[200];
-    snprintf(msg, sizeof(msg), "Panes cannot open this file:\n%s", e->name);
+    snprintf(msg, sizeof(msg), "%s cannot open this file:\n%s", g_osName, e->name);
     msgBox("Open With", msg, 1);
 }
 static void sizeStr(char *out, int sz, u64 b)
@@ -1639,7 +1799,7 @@ static void mcPress(int t, int lx, int ly)
 static void aboutDraw(int t, int cx, int cy, int cw, int ch)
 {
     drawLogo(cx + 12, cy + 12, 40);
-    textB(cx + 66, cy + 6, 0.55f, K_BLACK, "Panes 95");
+    textB(cx + 66, cy + 6, 0.55f, K_BLACK, g_osName);
     text(cx + 66, cy + 24, S_UI, K_BLACK, "Version 4.00.950 for 3DS");
     textf(cx + 66, cy + 40, S_UI, K_BLACK, "Console: %s", g_new3ds ? "New Nintendo 3DS" : "Nintendo 3DS");
     textf(cx + 66, cy + 54, S_UI, K_BLACK, "Free app memory: %lu KB", (unsigned long)(osGetMemRegionFree(MEMREGION_APPLICATION) / 1024));
@@ -1681,9 +1841,7 @@ static void welcomeDraw(int t, int cx, int cy, int cw, int ch)
 {
     (void)ch;
     text(cx + 8, cy + 4, 0.6f, K_BLACK, "Welcome to");
-    textB(cx + 8 + textW("Welcome to ", 0.6f), cy + 4, 0.6f, K_BLACK, "Panes");
-    textB(cx + 8 + textW("Welcome to Panes ", 0.6f) + 1, cy + 4, 0.6f, COL(255, 255, 255), "95");
-    text(cx + 8 + textW("Welcome to Panes ", 0.6f), cy + 4, 0.6f, K_SHADOW, "95");
+    textB(cx + 8 + textW("Welcome to ", 0.6f), cy + 4, 0.6f, K_BLACK, g_osName);
     sunken(cx + 6, cy + 26, cw - 86, 98, K_TIP);
     drawIcon(IC_HELP, cx + 12, cy + 32, 1);
     textB(cx + 32, cy + 34, S_UI, K_BLACK, "Did you know...");
@@ -1766,8 +1924,9 @@ static void appInit(int t)
     case W_CALC: calcKey("C"); break;
     case W_MINES: minesReset(); mn_flagMode = false; break;
     case W_MYCOMP: mcInit(); break;
-    case W_SHUTDOWN: sd_choice = 0; break;
+    case W_SHUTDOWN: sd_choice = 0; snprintf(W[t].title, sizeof(W[t].title), "Shut Down %s", g_osName); break;
     case W_WELCOME: g_tip = rand() % NTIPS; break;
+    case W_ABOUT: snprintf(W[t].title, sizeof(W[t].title), "About %s", g_osName); break;
     }
 }
 static void appDraw(int t, int cx, int cy, int cw, int ch)
@@ -1938,10 +2097,12 @@ static void drawMenu(void)
     C2D_DrawRectangle(3, my + 3, Z, 20, mh - 6, K_NAVY, K_NAVY, COL(16, 132, 208), COL(16, 132, 208));
     drawIcon(IC_LOGO, 5, my + mh - 22, 1);
     /* vertical "Panes" letters */
-    const char *band = "PANES";
-    for (int i = 0; i < 5; i++) {
+    char band[9];
+    int nb = 0;
+    for (const char *q = g_osName; *q && *q != ' ' && nb < 8; q++) band[nb++] = toupper((unsigned char)*q);
+    for (int i = 0; i < nb; i++) {
         char b[2] = {band[i], 0};
-        textC(13, my + mh - 30 - (5 - i) * 12, S_UI, K_WHITE, b);
+        textC(13, my + mh - 30 - (nb - i) * 12, S_UI, K_WHITE, b);
     }
     for (int i = 0; i < NMAIN; i++) {
         int y = menuItemY(i);
@@ -2241,7 +2402,7 @@ static void drawTopMonitor(void)
         return;
     }
     /* system monitor */
-    topWindow(16, 10, 368, 220, "Panes 95 - System Monitor", IC_COMPUTER);
+    { char b[64]; snprintf(b, sizeof(b), "%s - System Monitor", g_osName); topWindow(16, 10, 368, 220, b, IC_COMPUTER); }
     int cx = 22, cy = 34;
     drawLogo(cx + 14, cy + 10, 52);
     char ts[32];
@@ -2294,40 +2455,142 @@ static void drawTopMonitor(void)
     text(cx + 10, cy + 177, S_SM + 0.02f, K_BLACK, "START: Start menu   Stylus / Circle Pad + A: click   B: close   L/R: flag");
 }
 
-/* boot & shutdown screens */
-static const char *POST_LINES[] = {
-    "PaneBIOS (C) 1995-2026 Panes Software",
+/* boot & shutdown screens
+ * The BIOS text can be replaced with theme/bios.txt. Tokens: {MEM} (counting memory
+ * test), {CPU}, {DATE}, {SD}, {NAME}. Lines after a "--bottom--" line sit at the
+ * bottom of the screen. */
+static const char *DEFAULT_BIOS[] = {
+    "PaneBIOS v4.51PG, A Power-Saving Ally",
+    "Copyright (C) 1995-2026, Panes Software, Inc.",
     "",
-    "CPU: ARM11 MPCore",
-    "Memory Test: ",
+    "3DS-PANES V1.3 {DATE}",
     "",
-    "Detecting SD Card ......... OK",
-    "Detecting Touch Screen .... OK",
-    "Detecting Circle Pad ...... OK",
+    "{CPU}",
+    "Memory Test :  {MEM}",
     "",
-    "Starting Panes 95...",
+    "PaneBIOS Plug and Play Extension v1.0A",
+    "Copyright (C) 1995, Panes Software, Inc.",
+    "  Detecting SD Card .......... {SD}",
+    "  Detecting Touch Screen ..... OK",
+    "  Detecting Circle Pad ....... OK",
+    "  Detecting Wireless ......... OK",
+    "",
+    "Starting {NAME}...",
+    "--bottom--",
+    "Press START to skip",
+    "{DATE}-ARM11-3DS-PANES95-00",
 };
-#define NPOST ((int)(sizeof(POST_LINES) / sizeof(POST_LINES[0])))
+#define BIOS_MAXL 32
+static char g_bios[BIOS_MAXL][96];
+static int g_biosN = 0, g_biosBottom = -1, g_biosRev[BIOS_MAXL], g_memStart = 0, g_postEnd = 2500;
+static Pic g_biosLogo, g_biosBadge, g_bootPic, g_shutPic, g_safePic;
+
+#define MONO_ADV 6.0f
+#define MONO_SC  0.33f
+#define MONO_LH  11
+static void textMono(float x, float y, u32 c, const char *s)
+{
+    const u8 *p = (const u8 *)s;
+    int col = 0;
+    char b[8];
+    while (*p) {
+        u32 cp;
+        ssize_t k = decode_utf8(&cp, p);
+        if (k <= 0 || k > 4) { p++; continue; }
+        if (cp != ' ') {
+            memcpy(b, p, k);
+            b[k] = 0;
+            text(x + col * MONO_ADV + (MONO_ADV - charW(cp, MONO_SC)) / 2, y, MONO_SC, c, b);
+        }
+        col++;
+        p += k;
+    }
+}
+static void biosExpand(char *out, int sz, const char *in, u64 el)
+{
+    time_t now = time(NULL);
+    struct tm *tm = gmtime(&now);
+    int o = 0;
+    while (*in && o < sz - 1) {
+        char rep[64] = "";
+        const char *tok = NULL;
+        if (!strncmp(in, "{MEM}", 5)) {
+            tok = "{MEM}";
+            int total = g_new3ds ? 262144 : 131072;
+            long long kb = ((long long)el - g_memStart) * total / 1000;
+            if (kb > total) kb = total;
+            if (kb < 0) kb = 0;
+            snprintf(rep, sizeof(rep), "%lldK%s", kb, kb >= total ? " OK" : "");
+        } else if (!strncmp(in, "{CPU}", 5)) {
+            tok = "{CPU}";
+            snprintf(rep, sizeof(rep), "ARM11 MPCore x%d CPU at %s", g_new3ds ? 4 : 2, g_new3ds ? "804MHz" : "268MHz");
+        } else if (!strncmp(in, "{DATE}", 6)) {
+            tok = "{DATE}";
+            snprintf(rep, sizeof(rep), "%02d/%02d/%04d", tm->tm_mon + 1, tm->tm_mday, tm->tm_year + 1900);
+        } else if (!strncmp(in, "{SD}", 4)) {
+            tok = "{SD}";
+            snprintf(rep, sizeof(rep), "%s", mc_total ? "OK" : "None");
+        } else if (!strncmp(in, "{NAME}", 6)) {
+            tok = "{NAME}";
+            snprintf(rep, sizeof(rep), "%s", g_osName);
+        }
+        if (tok) {
+            for (char *r = rep; *r && o < sz - 1; r++) out[o++] = *r;
+            in += strlen(tok);
+        } else out[o++] = *in++;
+    }
+    out[o] = 0;
+}
+static void biosSchedule(void)
+{
+    int t = 0;
+    g_biosBottom = -1;
+    for (int i = 0; i < g_biosN; i++) {
+        if (!strcmp(g_bios[i], "--bottom--")) { g_biosBottom = i; break; }
+        g_biosRev[i] = t;
+        t += 120;
+        if (strstr(g_bios[i], "{MEM}")) { g_memStart = g_biosRev[i]; t += 1000; }
+    }
+    g_postEnd = t + 1000;
+}
 static void drawPost(u64 el)
 {
     fill(0, 0, TOP_W, SCR_H, K_BLACK);
-    drawLogo(340, 12, 40);
-    int shown = (int)(el / 180);
-    for (int i = 0; i < NPOST && i <= shown; i++) {
-        float y = 14 + i * 16;
-        if (i == 2) textf(14, y, 0.5f, K_FACE, "CPU: ARM11 MPCore x%d @ %s", g_new3ds ? 4 : 2, g_new3ds ? "804MHz" : "268MHz");
-        else if (i == 3) {
-            int total = g_new3ds ? 262144 : 131072;
-            int kb = (int)((el - 3 * 180) * total / 800);
-            if (kb > total) kb = total;
-            if (kb < 0) kb = 0;
-            textf(14, y, 0.5f, K_FACE, "Memory Test: %dK %s", kb, kb >= total ? "OK" : "");
-        } else text(14, y, 0.5f, K_FACE, POST_LINES[i]);
+    u32 c = COL(200, 200, 200);
+    if (g_biosLogo.ok) drawPicFit(&g_biosLogo, 308, 2, 90, 52);
+    else drawLogo(350, 8, 40);
+    if (g_biosBadge.ok) drawPicFit(&g_biosBadge, 2, 3, 14, 22);
+    char line[160];
+    int nTop = g_biosBottom >= 0 ? g_biosBottom : g_biosN;
+    for (int i = 0; i < nTop; i++) {
+        if (el < (u64)g_biosRev[i]) break;
+        biosExpand(line, sizeof(line), g_bios[i], el);
+        textMono((g_biosBadge.ok && i < 2) ? 20 : 4, 4 + i * MONO_LH, c, line);
     }
-    text(14, 220, 0.42f, K_SHADOW, "Press START to skip");
+    if (g_biosBottom >= 0) {
+        int nb = g_biosN - g_biosBottom - 1;
+        for (int j = 0; j < nb; j++) {
+            biosExpand(line, sizeof(line), g_bios[g_biosBottom + 1 + j], el);
+            textMono(4, SCR_H - 3 - (nb - j) * MONO_LH, c, line);
+        }
+    }
+}
+static void drawBootBand(u64 el, int h)
+{
+    int off = (int)(el / 8) % 80;
+    for (int x = -80; x < TOP_W; x += 80) {
+        int bx = x + off;
+        C2D_DrawRectangle(bx, SCR_H - h, Z, 40, h, COL(0, 40, 160), COL(0, 200, 255), COL(0, 40, 160), COL(0, 200, 255));
+        C2D_DrawRectangle(bx + 40, SCR_H - h, Z, 40, h, COL(0, 200, 255), COL(0, 40, 160), COL(0, 200, 255), COL(0, 40, 160));
+    }
 }
 static void drawSplash(u64 el)
 {
+    if (g_bootPic.ok) {
+        drawPic(&g_bootPic, 0, 0, TOP_W, SCR_H);
+        drawBootBand(el, 6);
+        return;
+    }
     C2D_DrawRectangle(0, 0, Z, TOP_W, SCR_H, COL(70, 140, 230), COL(70, 140, 230), COL(170, 210, 255), COL(170, 210, 255));
     /* clouds */
     float drift = (el % 20000) / 200.0f;
@@ -2337,16 +2600,58 @@ static void drawSplash(u64 el)
         C2D_DrawEllipseSolid(x - r, y - r * 0.45f, Z, r * 2, r * 0.9f, COLA(255, 255, 255, 200));
         C2D_DrawEllipseSolid(x - r * 0.4f, y - r * 0.8f, Z, r * 1.2f, r * 0.9f, COLA(255, 255, 255, 200));
     }
-    drawLogo(120, 70, 64);
-    textB(196, 74, 1.1f, K_BLACK, "Panes");
-    textB(330, 66, 0.7f, COL(255, 255, 255), "95");
-    text(198, 112, 0.45f, COL(0, 0, 80), "for Nintendo 3DS");
-    /* animated progress band */
-    int off = (int)(el / 8) % 80;
-    for (int x = -80; x < TOP_W; x += 80) {
-        int bx = x + off;
-        C2D_DrawRectangle(bx, SCR_H - 10, Z, 40, 10, COL(0, 40, 160), COL(0, 200, 255), COL(0, 40, 160), COL(0, 200, 255));
-        C2D_DrawRectangle(bx + 40, SCR_H - 10, Z, 40, 10, COL(0, 200, 255), COL(0, 40, 160), COL(0, 200, 255), COL(0, 40, 160));
+    drawLogo(110, 76, 64);
+    float sc = 1.0f;
+    while (sc > 0.5f && textW(g_osName, sc) > TOP_W - 196) sc -= 0.05f;
+    textB(188, 96 - lineH(sc) / 2, sc, K_BLACK, g_osName);
+    text(190, 118, 0.45f, COL(0, 0, 80), "for Nintendo 3DS");
+    drawBootBand(el, 10);
+}
+
+static void loadTheme(void)
+{
+    char line[128];
+    FILE *f = fopen(THEME_DIR "/name.txt", "r");
+    if (f) {
+        if (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0]) snprintf(g_osName, sizeof(g_osName), "%s", line);
+        }
+        fclose(f);
+    }
+    g_biosN = 0;
+    f = fopen(THEME_DIR "/bios.txt", "r");
+    if (f) {
+        while (g_biosN < BIOS_MAXL && fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            snprintf(g_bios[g_biosN++], sizeof(g_bios[0]), "%s", line);
+        }
+        fclose(f);
+    }
+    if (!g_biosN)
+        for (int i = 0; i < (int)(sizeof(DEFAULT_BIOS) / sizeof(DEFAULT_BIOS[0])); i++)
+            snprintf(g_bios[g_biosN++], sizeof(g_bios[0]), "%s", DEFAULT_BIOS[i]);
+    biosSchedule();
+
+    loadThemePic(&g_biosLogo, "bios_logo");
+    loadThemePic(&g_biosBadge, "bios_badge");
+    loadThemePic(&g_bootPic, "boot");
+    loadThemePic(&g_shutPic, "shutdown");
+    loadThemePic(&g_safePic, "safe");
+    for (int i = 0; i < IC_COUNT; i++) {
+        char nm[64];
+        snprintf(nm, sizeof(nm), "icons/%s", ICON_NAMES[i]);
+        if (loadThemePic(&g_icoBig[i], nm)) C3D_TexSetFilter(&g_icoBig[i].tex, GPU_NEAREST, GPU_LINEAR);
+        snprintf(nm, sizeof(nm), "icons/%s_16", ICON_NAMES[i]);
+        if (loadThemePic(&g_icoSmall[i], nm)) C3D_TexSetFilter(&g_icoSmall[i].tex, GPU_NEAREST, GPU_LINEAR);
+    }
+    if (g_audio) {
+        static const char *SN[SF_COUNT] = {"startup", "shutdown", "ding", "tada"};
+        for (int i = 0; i < SF_COUNT; i++) {
+            char path[96];
+            snprintf(path, sizeof(path), THEME_DIR "/%s.wav", SN[i]);
+            loadWav(&g_sndFile[i], path);
+        }
     }
 }
 
@@ -2371,6 +2676,7 @@ int main(void)
     paintInitTex();
     loadSettings();
     mcInit();
+    loadTheme();
 
     g_now = g_bootTime = osGetTime();
     setState(ST_POST);
@@ -2384,7 +2690,7 @@ int main(void)
 
         switch (g_state) {
         case ST_POST:
-            if (el > NPOST * 180 + 700 || (g_kDown & (KEY_START | KEY_A | KEY_TOUCH))) setState(ST_SPLASH);
+            if (el > (u64)g_postEnd || (g_kDown & (KEY_START | KEY_A | KEY_TOUCH))) setState(ST_SPLASH);
             break;
         case ST_SPLASH:
             if (el > 3200 || (g_kDown & (KEY_START | KEY_A | KEY_TOUCH))) {
@@ -2421,11 +2727,13 @@ int main(void)
         case ST_SPLASH: drawSplash(el); break;
         case ST_DESK: drawTopMonitor(); break;
         case ST_SHUTWAIT:
+            if (g_shutPic.ok) { drawPic(&g_shutPic, 0, 0, TOP_W, SCR_H); break; }
             drawSplash(el);
             fill(0, 150, TOP_W, 50, COLA(0, 0, 60, 160));
             textC(TOP_W / 2, 166, 0.6f, K_WHITE, "Please wait while your computer shuts down.");
             break;
         case ST_SAFE:
+            if (g_safePic.ok) { drawPic(&g_safePic, 0, 0, TOP_W, SCR_H); break; }
             fill(0, 0, TOP_W, SCR_H, K_BLACK);
             textC(TOP_W / 2, 90, 0.75f, COL(255, 140, 0), "It's now safe to turn off");
             textC(TOP_W / 2, 118, 0.75f, COL(255, 140, 0), "your computer.");
@@ -2440,7 +2748,7 @@ int main(void)
             if (g_showCursor) drawCursor(g_curX, g_curY);
             break;
         case ST_SPLASH:
-            textC(BOT_W / 2, 110, 0.5f, K_FACE, "Starting Panes 95...");
+            { char b[64]; snprintf(b, sizeof(b), "Starting %s...", g_osName); textC(BOT_W / 2, 110, 0.5f, K_FACE, b); }
             break;
         case ST_SAFE:
             textC(BOT_W / 2, 110, S_UI, K_SHADOW, "Press any button to return to the HOME Menu.");
