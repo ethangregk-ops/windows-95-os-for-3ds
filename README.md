@@ -3,7 +3,7 @@
 A homebrew app (`.3dsx`) that turns your 3DS into a 90s-style desktop.
 
 ## What it has
-- **Boot sequence**: BIOS-style memory test, a splash screen with a moving progress bar, and a startup chime
+- **Boot sequence**: BIOS-style memory test, a sky-and-clouds splash screen with a waving four-pane window logo and a moving progress bar, and an ambient startup sound (plus a matching shutdown sound)
 - **Bottom screen desktop**: icons, windows you can drag, minimize and close, a taskbar with a clock and battery, and a Start menu with a Programs submenu
 - **Top screen**: a System Monitor (clock, date, battery, Wi-Fi, SD space, uptime), plus a 2× zoom of Paint and a large-text view of Notepad while either one is the active window
 - **Apps**: My Computer, Explorer (browse your SD card), Notepad (uses the 3DS keyboard and saves .txt files), Calculator, Mines, Paint (saves .bmp files), Date/Time with an analog clock and calendar, Display Properties (wallpaper color and 24-hour clock), Recycle Bin, Welcome tips, About
@@ -50,7 +50,7 @@ Icon names: `computer`, `recycle`, `notepad`, `paint`, `mines`, `calc`, `clock`,
 In `bios.txt`, each line is shown one after another in a fixed-width font. These tokens are filled in:
 `{MEM}` (a counting memory test), `{CPU}`, `{DATE}`, `{SD}` and `{NAME}`. Lines after a line that reads `--bottom--` are pinned to the bottom of the screen.
 
-Theme files stay on your SD card. Don't commit copyrighted artwork or sounds to this repository.
+Theme files stay on your SD card. To bake a theme into your own copy of the app, put it in a `romfs/theme/` folder and build with `make ROMFS=romfs`; files on the SD card still take priority. Don't commit copyrighted artwork or sounds to this repository.
 
 ## Build
 Use devkitPro (devkitARM, libctru, citro2d):
@@ -61,4 +61,4 @@ Or with Docker:
 ```bash
 docker run --rm -v $PWD:/src -w /src devkitpro/devkitarm make
 ```
-All default graphics and sounds are generated in code (`source/main.c`), so the build needs no assets. Image loading uses the public-domain [stb_image](https://github.com/nothings/stb) (`include/stb_image.h`).
+All default graphics are drawn in code (`source/main.c`). The startup and shutdown sounds are original pieces composed by `tools/gen_sounds.py` (`python3 tools/gen_sounds.py` rebuilds `data/*.bin`), so the build needs no other assets. Image loading uses the public-domain [stb_image](https://github.com/nothings/stb) (`include/stb_image.h`).

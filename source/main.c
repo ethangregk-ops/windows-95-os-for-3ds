@@ -32,6 +32,8 @@
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "stb_image.h"
 #pragma GCC diagnostic pop
+#include "startup_bin.h"
+#include "shutdown_bin.h"
 
 #define TOP_W   400
 #define BOT_W   320
@@ -59,6 +61,24 @@
 #define THEME_DIR DATA_DIR "/theme"
 
 static char g_osName[40] = "Panes 95";
+
+/* Theme files are looked up on the SD card first, then in the app's own RomFS
+ * (a personal build can bundle a theme inside the .3dsx). */
+static bool themeFind(char *out, int sz, const char *rel)
+{
+    static const char *dirs[2] = {THEME_DIR, "romfs:/theme"};
+    struct stat st;
+    for (int i = 0; i < 2; i++) {
+        snprintf(out, sz, "%s/%s", dirs[i], rel);
+        if (stat(out, &st) == 0) return true;
+    }
+    return false;
+}
+static FILE *themeOpen(const char *rel)
+{
+    char path[192];
+    return themeFind(path, sizeof(path), rel) ? fopen(path, "r") : NULL;
+}
 
 /* ------------------------------------------------------------------ globals */
 static C3D_RenderTarget *g_top, *g_bot;
@@ -194,9 +214,18 @@ static bool loadWav(Snd *out, const char *path)
     free(d);
     return ok;
 }
+static Snd g_sndBuiltin[SF_COUNT];
+static void loadBuiltinSnd(int id, const u8 *pcm, u32 bytes)
+{
+    s16 *buf = linearAlloc(bytes); /* the DSP can only read linear memory */
+    if (!buf) return;
+    memcpy(buf, pcm, bytes);
+    DSP_FlushDataCache(buf, bytes);
+    g_sndBuiltin[id] = (Snd){buf, bytes / 2, 1, 22050};
+}
 static bool playSnd(int id)
 {
-    Snd *s = &g_sndFile[id];
+    Snd *s = g_sndFile[id].data ? &g_sndFile[id] : &g_sndBuiltin[id];
     if (!g_audio || !s->data) return false;
     ndspChnWaveBufClear(0);
     ndspChnSetRate(0, s->rate);
@@ -285,10 +314,10 @@ static bool loadPic(Pic *p, const char *path)
 static bool loadThemePic(Pic *p, const char *name)
 {
     static const char *ext[] = {"png", "bmp", "jpg", "gif"};
-    char path[160];
+    char rel[128], path[192];
     for (int i = 0; i < 4; i++) {
-        snprintf(path, sizeof(path), THEME_DIR "/%s.%s", name, ext[i]);
-        if (loadPic(p, path)) return true;
+        snprintf(rel, sizeof(rel), "%s.%s", name, ext[i]);
+        if (themeFind(path, sizeof(path), rel) && loadPic(p, path)) return true;
     }
     return false;
 }
@@ -2584,6 +2613,62 @@ static void drawBootBand(u64 el, int h)
         C2D_DrawRectangle(bx + 40, SCR_H - h, Z, 40, h, COL(0, 200, 255), COL(0, 40, 160), COL(0, 200, 255), COL(0, 40, 160));
     }
 }
+/* a four-pane window waving like a flag, trailing little pane fragments */
+static u32 shadeCol(u32 c, float f)
+{
+    int r = (c & 255) * f, g = ((c >> 8) & 255) * f, b = ((c >> 16) & 255) * f;
+    if (r > 255) r = 255;
+    if (g > 255) g = 255;
+    if (b > 255) b = 255;
+    return (c & 0xFF000000u) | r | (g << 8) | (b << 16);
+}
+typedef struct { float X, Y, W, H, ph; } Wave;
+static void wavePt(const Wave *w, float u, float v, float *ox, float *oy)
+{
+    float hs = 1.0f - 0.16f * u; /* the far edge looks a little smaller */
+    *ox = w->X + u * w->W;
+    *oy = w->Y + w->H * 0.5f + (v - 0.5f) * w->H * hs + sinf(u * 3.2f + w->ph) * w->H * 0.08f;
+}
+static void waveQuad(const Wave *w, float u0, float v0, float u1, float v1, u32 top, u32 bot)
+{
+    const int steps = 8;
+    for (int i = 0; i < steps; i++) {
+        float ua = u0 + (u1 - u0) * i / steps, ub = u0 + (u1 - u0) * (i + 1) / steps;
+        float lit = 0.85f + 0.3f * cosf(((ua + ub) * 0.5f) * 3.2f + w->ph); /* light across the folds */
+        u32 ct = shadeCol(top, lit), cb = shadeCol(bot, lit);
+        float x00, y00, x10, y10, x01, y01, x11, y11;
+        wavePt(w, ua, v0, &x00, &y00);
+        wavePt(w, ub, v0, &x10, &y10);
+        wavePt(w, ua, v1, &x01, &y01);
+        wavePt(w, ub, v1, &x11, &y11);
+        C2D_DrawTriangle(x00, y00, ct, x10, y10, ct, x01, y01, cb, Z);
+        C2D_DrawTriangle(x10, y10, ct, x11, y11, cb, x01, y01, cb, Z);
+    }
+}
+static void drawWaveLogo(float X, float Y, float W, float H, float ph)
+{
+    Wave w = {X, Y, W, H, ph};
+    /* trail of fragments, shrinking and fading to the left */
+    for (int k = 1; k <= 5; k++) {
+        float u = -0.13f * k, sz = W * (0.10f - 0.013f * k);
+        u8 a = (u8)(255 * (1.0f - k / 6.5f));
+        for (int r = 0; r < 4; r++) {
+            if (((k * 7 + r * 3) % 5) == 0) continue; /* scattered gaps */
+            float v = 0.14f + r * 0.24f, x, y;
+            wavePt(&w, u, v, &x, &y);
+            u32 c = r < 2 ? COLA(0, 200, 235, a) : COLA(40, 90, 230, a);
+            fill(x - sz / 2 - 1, y - sz / 2 - 1, sz + 2, sz + 2, COLA(0, 0, 0, a));
+            fill(x - sz / 2, y - sz / 2, sz, sz, c);
+        }
+    }
+    waveQuad(&w, -0.03f, -0.04f, 1.03f, 1.04f, K_BLACK, K_BLACK);
+    const float g = 0.035f;
+    u32 cyT = COL(70, 235, 255), cyB = COL(0, 150, 210), blT = COL(90, 140, 255), blB = COL(20, 50, 190);
+    waveQuad(&w, g, g, 0.5f - g / 2, 0.5f - g / 2, cyT, cyB);
+    waveQuad(&w, 0.5f + g / 2, g, 1 - g, 0.5f - g / 2, blT, blB);
+    waveQuad(&w, g, 0.5f + g / 2, 0.5f - g / 2, 1 - g, blT, blB);
+    waveQuad(&w, 0.5f + g / 2, 0.5f + g / 2, 1 - g, 1 - g, cyT, cyB);
+}
 static void drawSplash(u64 el)
 {
     if (g_bootPic.ok) {
@@ -2591,27 +2676,29 @@ static void drawSplash(u64 el)
         drawBootBand(el, 6);
         return;
     }
-    C2D_DrawRectangle(0, 0, Z, TOP_W, SCR_H, COL(70, 140, 230), COL(70, 140, 230), COL(170, 210, 255), COL(170, 210, 255));
+    C2D_DrawRectangle(0, 0, Z, TOP_W, SCR_H, COL(60, 130, 225), COL(60, 130, 225), COL(175, 212, 255), COL(175, 212, 255));
     /* clouds */
     float drift = (el % 20000) / 200.0f;
-    static const float CL[][3] = {{40, 50, 26}, {300, 40, 32}, {150, 170, 22}, {350, 160, 28}, {60, 190, 20}};
-    for (int i = 0; i < 5; i++) {
+    static const float CL[][3] = {{40, 40, 26}, {320, 30, 32}, {120, 200, 22}, {360, 170, 28}, {30, 150, 20}, {250, 110, 18}};
+    for (int i = 0; i < 6; i++) {
         float x = fmodf(CL[i][0] + drift * (0.5f + i * 0.1f), TOP_W + 80) - 40, y = CL[i][1], r = CL[i][2];
-        C2D_DrawEllipseSolid(x - r, y - r * 0.45f, Z, r * 2, r * 0.9f, COLA(255, 255, 255, 200));
-        C2D_DrawEllipseSolid(x - r * 0.4f, y - r * 0.8f, Z, r * 1.2f, r * 0.9f, COLA(255, 255, 255, 200));
+        C2D_DrawEllipseSolid(x - r, y - r * 0.45f, Z, r * 2, r * 0.9f, COLA(255, 255, 255, 190));
+        C2D_DrawEllipseSolid(x - r * 0.4f, y - r * 0.8f, Z, r * 1.2f, r * 0.9f, COLA(255, 255, 255, 190));
     }
-    drawLogo(110, 76, 64);
-    float sc = 1.0f;
-    while (sc > 0.5f && textW(g_osName, sc) > TOP_W - 196) sc -= 0.05f;
-    textB(188, 96 - lineH(sc) / 2, sc, K_BLACK, g_osName);
-    text(190, 118, 0.45f, COL(0, 0, 80), "for Nintendo 3DS");
+    drawWaveLogo(158, 18, 112, 98, el / 650.0f);
+    float sc = 1.25f;
+    while (sc > 0.5f && textW(g_osName, sc) > TOP_W - 40) sc -= 0.05f;
+    float tw = textW(g_osName, sc);
+    textB(TOP_W / 2 - tw / 2 + 1, 142, sc, COLA(0, 0, 0, 70), g_osName); /* soft shadow */
+    textB(TOP_W / 2 - tw / 2, 140, sc, K_BLACK, g_osName);
+    textC(TOP_W / 2, 140 + lineH(sc) + 2, 0.45f, COL(0, 0, 80), "for Nintendo 3DS");
     drawBootBand(el, 10);
 }
 
 static void loadTheme(void)
 {
     char line[128];
-    FILE *f = fopen(THEME_DIR "/name.txt", "r");
+    FILE *f = themeOpen("name.txt");
     if (f) {
         if (fgets(line, sizeof(line), f)) {
             line[strcspn(line, "\r\n")] = 0;
@@ -2620,7 +2707,7 @@ static void loadTheme(void)
         fclose(f);
     }
     g_biosN = 0;
-    f = fopen(THEME_DIR "/bios.txt", "r");
+    f = themeOpen("bios.txt");
     if (f) {
         while (g_biosN < BIOS_MAXL && fgets(line, sizeof(line), f)) {
             line[strcspn(line, "\r\n")] = 0;
@@ -2648,10 +2735,12 @@ static void loadTheme(void)
     if (g_audio) {
         static const char *SN[SF_COUNT] = {"startup", "shutdown", "ding", "tada"};
         for (int i = 0; i < SF_COUNT; i++) {
-            char path[96];
-            snprintf(path, sizeof(path), THEME_DIR "/%s.wav", SN[i]);
-            loadWav(&g_sndFile[i], path);
+            char rel[32], path[192];
+            snprintf(rel, sizeof(rel), "%s.wav", SN[i]);
+            if (themeFind(path, sizeof(path), rel)) loadWav(&g_sndFile[i], path);
         }
+        loadBuiltinSnd(SF_STARTUP, startup_bin, startup_bin_size);
+        loadBuiltinSnd(SF_SHUTDOWN, shutdown_bin, shutdown_bin_size);
     }
 }
 
@@ -2659,6 +2748,7 @@ static void loadTheme(void)
 int main(void)
 {
     gfxInitDefault();
+    romfsInit(); /* fails harmlessly when the build has no RomFS */
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
     C2D_Init(12000);
     C2D_Prepare();
@@ -2762,6 +2852,7 @@ int main(void)
     C3D_TexDelete(&g_paintTex);
     C3D_TexDelete(&g_iconTex);
     ptmuExit();
+    romfsExit();
     C2D_TextBufDelete(g_tbuf);
     C2D_Fini();
     C3D_Fini();
