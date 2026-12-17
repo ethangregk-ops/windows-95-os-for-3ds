@@ -1,9 +1,10 @@
 /*
  * Panes 95 - a Windows 95-style desktop shell for the Nintendo 3DS (homebrew)
  *
- * Bottom screen: the desktop (touch / Circle Pad cursor), windows, taskbar, Start menu.
- * Top screen:    boot / shutdown screens, a system monitor, and large previews of
- *                Paint and Notepad when they are the active window.
+ * Top screen:    the desktop - icons, every window, the taskbar and Start menu, with a
+ *                Circle Pad mouse pointer (A clicks). Also the boot / shutdown screens.
+ * Bottom screen: a touch panel - the active program enlarged for the stylus, its title
+ *                strip, a taskbar and Start menu, and a launcher when nothing is open.
  *
  * All graphics (icons, logo) and sounds are generated in code - no asset files are
  * needed. Optional theme files in sdmc:/panes95/theme/ replace them at runtime
@@ -92,8 +93,10 @@ static bool g_new3ds = false;
 
 typedef struct { int x, y; bool down; } Ptr;
 static Ptr g_ptr;
-static float g_curX = 160, g_curY = 110;
-static bool g_showCursor = false;
+static float g_curX = 200, g_curY = 120;
+enum { SRC_TOP, SRC_BOT };             /* where the current press came from */
+static int g_src = SRC_BOT;
+static bool g_menuOpen = false, g_subOpen = false, g_menuBot = true;
 
 /* settings */
 static int  g_deskIdx = 0;
@@ -337,7 +340,7 @@ enum {
     IC_COMPUTER, IC_RECYCLE, IC_NOTEPAD, IC_PAINT, IC_MINES, IC_CALC, IC_CLOCK, IC_FOLDER,
     IC_FILE, IC_TEXTFILE, IC_DRIVE, IC_FLOPPY, IC_LOGO, IC_SHUTDOWN, IC_SETTINGS, IC_HELP,
     IC_PROGRAMS, IC_DOCS, IC_PENCIL, IC_BRUSH, IC_ERASER, IC_BUCKET, IC_FLAG, IC_PRINTER,
-    IC_COUNT
+    IC_BROWSER, IC_TASKMGR, IC_COUNT
 };
 
 static const char *ICONART[IC_COUNT][16] = {
@@ -461,6 +464,16 @@ static const char *ICONART[IC_COUNT][16] = {
         "....kwkkkkwk....", "....kwwwwwwk....", "..kkkkkkkkkkkk..", ".kggggggggggggk.",
         ".kwwwwwwwwwwGgk.", ".kggggggggggggk.", ".kddddddddddddk.", "..kkkkkkkkkkkk..",
         "...kwwwwwwwwk...", "...kkkkkkkkkk...", "................", "................"},
+    [IC_BROWSER] = {
+        "................", ".....kkkkkk.....", "...kkBBeeBBkk...", "..kBCBeeeeBBBk..",
+        "..kCBeeeeBBBeek.", ".kBBBBeeBBBeeeek", ".kBBBBBeBBBeeeBk", ".kBBBBBBBBBeeBBk",
+        ".kBBBBBeeBBBBBBk", ".kBBBBeeeeBBBBBk", ".kBBBBBeeeBBBBBk", "..kBBBBBeeBBBBk.",
+        "..kBBBBBBeBBBBk.", "...kkBBBBBBkk...", ".....kkkkkk.....", "................"},
+    [IC_TASKMGR] = {
+        "................", ".kkkkkkkkkkkkkk.", ".kgggggggggggdk.", ".kgkkkkkkkkkgdk.",
+        ".kgkkkkkkkGkgdk.", ".kgkkkkkkGkkgdk.", ".kgkkGkkGkkkgdk.", ".kgkGkGGkkkkgdk.",
+        ".kgkGkkkkkkkgdk.", ".kgkkkkkkkkkgdk.", ".kgggggggggggdk.", ".kkkkkkkkkkkkkk.",
+        "......kddk......", "....kkkkkkkk....", "................", "................"},
 };
 
 static C3D_Tex g_iconTex;
@@ -469,7 +482,8 @@ static Tex3DS_SubTexture g_iconSub[IC_COUNT];
 static const char *ICON_NAMES[IC_COUNT] = {
     "computer", "recycle", "notepad", "paint", "mines", "calc", "clock", "folder",
     "file", "textfile", "drive", "floppy", "start", "shutdown", "settings", "help",
-    "programs", "documents", "pencil", "brush", "eraser", "bucket", "flag", "printer"};
+    "programs", "documents", "pencil", "brush", "eraser", "bucket", "flag", "printer",
+    "browser", "taskmgr"};
 static Pic g_icoBig[IC_COUNT], g_icoSmall[IC_COUNT];
 
 static u32 artColor(char c)
@@ -716,13 +730,13 @@ static const char *WDAYS[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thurs
 
 /* ------------------------------------------------------------------ windows */
 enum { W_MYCOMP, W_EXPLORER, W_NOTEPAD, W_CALC, W_MINES, W_PAINT, W_CLOCK, W_DISPLAY,
-       W_ABOUT, W_RECYCLE, W_WELCOME, W_SHUTDOWN, W_MSG, NUM_W };
+       W_ABOUT, W_RECYCLE, W_WELCOME, W_BROWSER, W_TASKMGR, W_SHUTDOWN, W_MSG, NUM_W };
 
 typedef struct { const char *title; int icon; int cw, ch; bool modal; bool minimizable; } WinDef;
 static const WinDef WDEF[NUM_W] = {
-    [W_MYCOMP]   = {"My Computer", IC_COMPUTER, 196, 104, false, true},
-    [W_EXPLORER] = {"Explorer", IC_FOLDER, 240, 150, false, true},
-    [W_NOTEPAD]  = {"Untitled - Notepad", IC_NOTEPAD, 240, 150, false, true},
+    [W_MYCOMP]   = {"My Computer", IC_COMPUTER, 236, 104, false, true},
+    [W_EXPLORER] = {"Explorer", IC_FOLDER, 300, 168, false, true},
+    [W_NOTEPAD]  = {"Untitled - Notepad", IC_NOTEPAD, 300, 168, false, true},
     [W_CALC]     = {"Calculator", IC_CALC, 130, 146, false, true},
     [W_MINES]    = {"Mines", IC_MINES, 130, 148, false, true},
     [W_PAINT]    = {"untitled - Paint", IC_PAINT, 196, 136, false, true},
@@ -731,6 +745,8 @@ static const WinDef WDEF[NUM_W] = {
     [W_ABOUT]    = {"About Panes 95", IC_HELP, 236, 116, false, false},
     [W_RECYCLE]  = {"Recycle Bin", IC_RECYCLE, 200, 84, false, true},
     [W_WELCOME]  = {"Welcome", IC_LOGO, 270, 132, false, false},
+    [W_BROWSER]  = {"Web Explorer", IC_BROWSER, 316, 184, false, true},
+    [W_TASKMGR]  = {"Task Manager", IC_TASKMGR, 290, 172, false, true},
     [W_SHUTDOWN] = {"Shut Down Panes", IC_SHUTDOWN, 250, 100, true, false},
     [W_MSG]      = {"Message", IC_HELP, 236, 84, true, false},
 };
@@ -779,13 +795,13 @@ static void openWin(int t)
         w->w = WDEF[t].cw + 6;
         w->h = WDEF[t].ch + TITLE_H + 7;
         if (WDEF[t].modal) {
-            w->x = (BOT_W - w->w) / 2;
+            w->x = (TOP_W - w->w) / 2;
             w->y = (DESK_H - w->h) / 2;
         } else {
-            w->x = 12 + (g_cascade * 14) % 64;
-            w->y = 6 + (g_cascade * 12) % 48;
+            w->x = 60 + (g_cascade * 14) % 84;
+            w->y = 4 + (g_cascade * 12) % 48;
             g_cascade++;
-            if (w->x + w->w > BOT_W) w->x = BOT_W - w->w;
+            if (w->x + w->w > TOP_W) w->x = TOP_W - w->w;
             if (w->x < 0) w->x = 0;
             if (w->y + w->h > DESK_H) w->y = DESK_H - w->h;
             if (w->y < 0) w->y = 0;
@@ -1783,7 +1799,7 @@ static void mcDraw(int t, int cx, int cy, int cw, int ch)
     (void)t;
     sunken(cx, cy, cw, ch - 18, K_WHITE);
     for (int i = 0; i < 4; i++) {
-        int x = cx + 6 + (i % 2) * 94, y = cy + 6 + (i / 2) * 40;
+        int x = cx + 6 + (i % 2) * 114, y = cy + 6 + (i / 2) * 40;
         bool sel = i == mc_sel;
         if (sel) drawIconTint(MC_ITEMS[i].icon, x, y, 2, K_NAVY, 0.45f);
         else drawIcon(MC_ITEMS[i].icon, x, y, 2);
@@ -1814,8 +1830,8 @@ static void mcPress(int t, int lx, int ly)
 {
     (void)t;
     for (int i = 0; i < 4; i++) {
-        int x = 6 + (i % 2) * 94, y = 6 + (i / 2) * 40;
-        if (in(lx, ly, x, y, 90, 34)) {
+        int x = 6 + (i % 2) * 114, y = 6 + (i / 2) * 40;
+        if (in(lx, ly, x, y, 110, 34)) {
             mc_sel = i;
             if (dblTap(W_MYCOMP * 1000 + i)) mcOpen(i);
             return;
@@ -1854,13 +1870,15 @@ static void recycleDraw(int t, int cx, int cy, int cw, int ch)
     text(cx + 4, cy + ch - 15, S_SM, K_BLACK, "0 object(s)");
 }
 static const char *TIPS[] = {
-    "Double-tap an icon on the desktop to open it.",
-    "Drag a window by its title bar to move it around the bottom screen.",
-    "Use the Circle Pad to move the mouse pointer, and press A to click.",
+    "The top screen is your desktop. The bottom screen shows the active program, big enough for the stylus.",
+    "Use the Circle Pad to move the mouse pointer on the top screen, and press A to click.",
+    "Double-click a desktop icon with A, or tap a program in the bottom-screen launcher, to open it.",
+    "Drag a window by its title bar to move it around the desktop.",
     "Press START to open the Start menu. Press B to close menus and message boxes.",
+    "Press SELECT to open the Task Manager, like pressing Ctrl+Alt+Del.",
+    "Surf the pretend World Wide Web in the Web browser. Try searching on Searchy!",
     "In Mines, hold L or R while tapping a square (or use the flag button) to place a flag.",
     "Paint saves your pictures as BMP files in the panes95 folder on your SD card.",
-    "The top screen shows system status, or a big preview of Paint and Notepad while they are active.",
     "Open .txt files from Explorer to read and edit them in Notepad.",
     "Pick a new wallpaper color in Start > Settings.",
 };
@@ -1944,6 +1962,1387 @@ static void msgPress(int t, int lx, int ly)
     if (in(lx, ly, CW(t) / 2 - 32, CH(t) - 22, 64, 18)) closeWin(t);
 }
 
+/* ------------------------------------------------------------------ Web browser
+ * A pretend web browser with a small, made-up 90s World Wide Web. Every page is a list of
+ * markup lines:
+ *   T:title  BG:/FG:/LK:r,g,b  H1:  H2:  P:  C: (centered)  BL: (blinking)  LI: (bullet)
+ *   L:url|text (link)  LL:url|text (bulleted link)  BTN:url|text  HR  GAP  MQ: (marquee)
+ *   IMG:name  SEARCH  ROW:a|b|c (table row)  CHATROOM  GUESTBOOK
+ * Tokens such as {DATE}, {TIME}, {NAME}, {BROWSER} are filled in when a page is laid out.
+ * Link targets "app:<name>" open programs, "act:<name>" run browser actions. */
+static char g_browserName[40] = "Web Explorer";
+static void drawWaveLogo(float X, float Y, float W, float H, float ph);
+
+static const char *PG_HOME[] = {
+    "T:{NAME} Network - Home",
+    "IMG:logo",
+    "H1:Welcome to the {NAME} Network!",
+    "C:Today is {DATE}. It is {TIME} on your 3DS.",
+    "MQ:*** Welcome to the World Wide Web! *** You are surfing the Web on a 3DS! *** Don't forget to add this page to your Favorites! ***",
+    "SEARCH",
+    "HR",
+    "H2:Cool places to visit",
+    "LL:www.searchy.web|Searchy! - search the whole Web",
+    "LL:www.dailybyte.news|The Daily Byte - today's tech news",
+    "LL:www.weathernow.web|WeatherNow - your local forecast",
+    "LL:www.chatcafe.web|The Chat Cafe - chat live with real* people",
+    "LL:www.coolgames.web|The Cool Games Zone",
+    "LL:www.bytejokes.web|Byte-Sized Jokes",
+    "LL:www.homepagehut.web/~pixelpal|PixelPal's Totally Rad Home Page",
+    "LL:www.3dsfans.web|The 3DS Fan Club",
+    "HR",
+    "IMG:rainbow",
+    "C:You are visitor number",
+    "IMG:counter",
+    "C:This site is best viewed with {BROWSER} on a 3DS.",
+    "C:* People not guaranteed to be real.",
+    NULL};
+
+static const char *PG_SEARCHY[] = {
+    "T:Searchy! The Web Search Engine",
+    "IMG:searchy",
+    "C:Search over 12 web pages in under 3 seconds!",
+    "SEARCH",
+    "HR",
+    "H2:Browse by category",
+    "LL:www.dailybyte.news|News & Technology",
+    "LL:www.weathernow.web|Weather",
+    "LL:www.coolgames.web|Games",
+    "LL:www.bytejokes.web|Humor",
+    "LL:www.chatcafe.web|Chat & Community",
+    "LL:www.homepagehut.web/~pixelpal|Personal Home Pages",
+    "LL:www.3dsfans.web|Fan Clubs",
+    "HR",
+    "C:Searchy! - Finding stuff since 1995",
+    NULL};
+
+static const char *PG_NEWS[] = {
+    "T:The Daily Byte",
+    "BG:255,255,240",
+    "H1:The Daily Byte",
+    "C:All the news that fits in 640K - {DATE}",
+    "HR",
+    "H2:Two-Screen Computer Fits in Your Pocket",
+    "P:Engineers have built a computer with not one but TWO screens, and the bottom one responds to a tiny plastic stick. \"We call it a stylus,\" said one engineer, who then lost it under the couch.",
+    "L:www.dailybyte.news/twoscreens|Read the full story...",
+    "H2:Man Downloads 1MB File in Under 10 Minutes",
+    "P:Using a brand-new 28.8k modem, a local man downloaded a file the size of a whole floppy disk before his coffee got cold. Neighbors gathered to watch the progress bar.",
+    "L:www.dailybyte.news/modem|Read the full story...",
+    "H2:Survey: Most Homes Still Can't Set the VCR Clock",
+    "P:A new survey finds that 9 out of 10 homes have a VCR blinking 12:00. Experts recommend a small piece of electrical tape.",
+    "H2:Officials Warn of Information Superhighway Traffic",
+    "P:With millions of people expected online by the year 2000, officials suggest surfing during off-peak hours and keeping both hands on the mouse.",
+    "HR",
+    "LL:www.panes95.com|Back to the home page",
+    NULL};
+
+static const char *PG_NEWS_TWO[] = {
+    "T:Two-Screen Computer Fits in Your Pocket - The Daily Byte",
+    "BG:255,255,240",
+    "H1:Two-Screen Computer Fits in Your Pocket",
+    "C:By our Gadgets Reporter - {DATE}",
+    "HR",
+    "P:It folds like a clamshell. It has a screen on the top AND a screen on the bottom. You can poke the bottom one with a little stick. Is this the future of computing?",
+    "P:\"The top screen is for looking, and the bottom screen is for touching,\" explained the lead engineer. \"We thought about putting a third screen on the back, but people kept sitting on it.\"",
+    "P:Early testers reported that the device fits easily in a pocket, unlike the 40-pound desktop computer most of them own. Several asked if it could play games. The engineers just smiled.",
+    "P:Critics remain unconvinced. \"Two screens? I can barely look at one,\" said one critic, squinting at his monitor.",
+    "HR",
+    "LL:www.dailybyte.news|Back to The Daily Byte",
+    NULL};
+
+static const char *PG_NEWS_MODEM[] = {
+    "T:Man Downloads 1MB File - The Daily Byte",
+    "BG:255,255,240",
+    "H1:Man Downloads 1MB File in Under 10 Minutes",
+    "C:By our Internet Reporter - {DATE}",
+    "HR",
+    "P:It started like any other Tuesday. A local man sat down at his computer, dialed in to the Internet, and clicked on a file called PICTURE_OF_MY_DOG.BMP.",
+    "P:Then he heard the noise. \"Beeeee-dee-doo, krrrrsshhhhh,\" his modem sang. Nine minutes and forty seconds later, the dog appeared on his screen, one line at a time.",
+    "P:\"I've never seen anything like it,\" said a neighbor. \"First the ears, then the eyes, then the nose. It was like a magic show.\"",
+    "P:Asked what he would download next, the man said he was saving up for a 2MB file. \"Maybe next weekend. I'll pack a lunch.\"",
+    "HR",
+    "LL:www.dailybyte.news|Back to The Daily Byte",
+    NULL};
+
+static const char *PG_WEATHER[] = {
+    "T:WeatherNow - Your Local Forecast",
+    "BG:225,240,255",
+    "H1:WeatherNow",
+    "C:Forecast for your 3DS - {DATE}",
+    "IMG:sun",
+    "C:Today: Sunny, high of 72F. Perfect weather for staying inside on the computer.",
+    "HR",
+    "H2:5-Day Forecast",
+    "ROW:Day|Sky|High|Low",
+    "ROW:{D1}|Sunny|74F|58F",
+    "ROW:{D2}|Partly cloudy|70F|55F",
+    "ROW:{D3}|Rain|63F|52F",
+    "ROW:{D4}|Cloudy|66F|54F",
+    "ROW:{D5}|Sunny|75F|59F",
+    "H2:Your 3DS Conditions",
+    "ROW:Battery|{BATTERY}",
+    "ROW:Wi-Fi signal|{WIFI}",
+    "ROW:Time on|{UPTIME}",
+    "P:Chance of the stylus going missing today: 40%.",
+    "HR",
+    "LL:www.panes95.com|Back to the home page",
+    NULL};
+
+static const char *PG_CHAT[] = {
+    "T:The Chat Cafe - #lobby",
+    "BG:255,250,230",
+    "H1:The Chat Cafe",
+    "C:Room: #lobby - 5 people chatting",
+    "HR",
+    "CHATROOM",
+    "HR",
+    "LL:www.panes95.com|Leave the chat room",
+    NULL};
+
+static const char *PG_GAMES[] = {
+    "T:The Cool Games Zone",
+    "BG:0,0,64",
+    "FG:255,255,255",
+    "LK:255,255,0",
+    "IMG:fire",
+    "H1:The Cool Games Zone",
+    "MQ:Play the hottest games of 1995 right now - no floppy disks needed!",
+    "H2:Games you can play right now",
+    "BTN:app:mines|Play Mines",
+    "P:Find all 10 mines without blowing up. Tip: start in a corner!",
+    "BTN:app:paint|Open Paint",
+    "P:Not technically a game, but drawing is fun.",
+    "BTN:app:calc|The Calculator Challenge",
+    "P:Can you make the calculator show 1234567890 in under 10 seconds?",
+    "H2:High scores",
+    "ROW:Rank|Player|Mines time",
+    "ROW:1|SpeedyRay|9 sec",
+    "ROW:2|PixelPal|42 sec",
+    "ROW:3|Floppy|meow",
+    "HR",
+    "LL:www.panes95.com|Back to the home page",
+    NULL};
+
+static const char *JOKES[] = {
+    "Why did the computer go to the doctor? It had a virus!",
+    "Why was the computer cold? It left its windows open!",
+    "Why are spiders so good at computers? They love the Web!",
+    "What is a computer's favorite snack? Microchips!",
+    "Why don't keyboards ever get tired? They have two shifts!",
+    "Why did the mouse go to the party? It heard there would be lots of clicks!",
+    "What do you call a computer that sings? A Dell... no wait, a Com-poser!",
+    "Why was the modem so loud? It had a lot on its mind and needed to dial it down!",
+};
+#define NJOKES ((int)(sizeof(JOKES) / sizeof(JOKES[0])))
+static const char *PG_JOKES[] = {
+    "T:Byte-Sized Jokes",
+    "BG:255,240,255",
+    "H1:Byte-Sized Jokes",
+    "C:Joke of the minute:",
+    "C:{JOKE}",
+    "HR",
+    "H2:The joke archive",
+    "LI:Why did the computer go to the doctor? It had a virus!",
+    "LI:Why was the computer cold? It left its windows open!",
+    "LI:Why are spiders so good at computers? They love the Web!",
+    "LI:What is a computer's favorite snack? Microchips!",
+    "LI:Why don't keyboards ever get tired? They have two shifts!",
+    "LI:Why did the mouse go to the party? It heard there would be lots of clicks!",
+    "P:Come back in a minute for a new joke of the minute!",
+    "HR",
+    "LL:www.panes95.com|Back to the home page",
+    NULL};
+
+static const char *PG_PIXELPAL[] = {
+    "T:PixelPal's Totally Rad Home Page",
+    "BG:0,0,0",
+    "FG:0,255,0",
+    "LK:255,255,0",
+    "IMG:fire",
+    "H1:~*~ PixelPal's Home Page ~*~",
+    "BL:NEW!! Updated {DATE}!!",
+    "IMG:construction",
+    "C:This page is under construction! Come back soon!",
+    "MQ:Welcome to my home page!!! Sign my guestbook!!! You rule!!!",
+    "H2:About me",
+    "P:Hi! I'm PixelPal. I like computers, pizza, and my cat Floppy. I made this whole page in Notepad!",
+    "H2:My favorite things",
+    "LI:Playing Mines (my best time is 42 seconds)",
+    "LI:Drawing in Paint",
+    "LI:Collecting free floppy disks",
+    "LI:My cat Floppy, who is also online",
+    "H2:Cool links",
+    "LL:www.coolgames.web|The Cool Games Zone",
+    "LL:www.bytejokes.web|Byte-Sized Jokes",
+    "LL:www.homepagehut.web/~pixelpal/guestbook|Sign my guestbook!",
+    "HR",
+    "C:You are visitor #",
+    "IMG:counter",
+    "IMG:email",
+    "C:Email me at pixelpal@homepagehut.web",
+    NULL};
+
+static const char *PG_GUESTBOOK[] = {
+    "T:PixelPal's Guestbook",
+    "BG:0,0,64",
+    "FG:255,255,255",
+    "LK:255,255,0",
+    "H1:PixelPal's Guestbook",
+    "P:Thanks for visiting my page! Here's what people have said:",
+    "HR",
+    "GUESTBOOK",
+    "HR",
+    "LL:www.homepagehut.web/~pixelpal|Back to my home page",
+    NULL};
+
+static const char *PG_FANS[] = {
+    "T:The 3DS Fan Club",
+    "BG:180,0,20",
+    "FG:255,255,255",
+    "LK:255,230,120",
+    "H1:The 3DS Fan Club",
+    "C:Your system: {MODEL}",
+    "IMG:globe",
+    "P:Did you know your 3DS has two screens? On this computer the top one is the desktop, and the bottom one is where you touch.",
+    "H2:Stats for nerds",
+    "ROW:What|Right now",
+    "ROW:Battery|{BATTERY}",
+    "ROW:Wi-Fi|{WIFI}",
+    "ROW:Uptime|{UPTIME}",
+    "ROW:Free memory|{MEM}",
+    "H2:Fan club rules",
+    "LI:Always charge your 3DS before bed.",
+    "LI:Never lose the stylus (we all have).",
+    "LI:Have fun!",
+    "HR",
+    "LL:www.panes95.com|Back to the home page",
+    NULL};
+
+static const char *PG_FAV[] = {
+    "T:Favorites",
+    "H1:Favorites",
+    "P:Your favorite places on the Web:",
+    "LL:www.panes95.com|{NAME} Network - Home",
+    "LL:www.searchy.web|Searchy!",
+    "LL:www.dailybyte.news|The Daily Byte",
+    "LL:www.weathernow.web|WeatherNow",
+    "LL:www.chatcafe.web|The Chat Cafe",
+    "LL:www.coolgames.web|The Cool Games Zone",
+    "LL:www.bytejokes.web|Byte-Sized Jokes",
+    "LL:www.homepagehut.web/~pixelpal|PixelPal's Home Page",
+    "LL:www.3dsfans.web|The 3DS Fan Club",
+    NULL};
+
+static const char *PG_BLANK[] = {"T:about:blank", NULL};
+
+typedef struct { const char *url; const char *const *lines; } Site;
+static const Site SITES[] = {
+    {"www.panes95.com", PG_HOME},
+    {"www.searchy.web", PG_SEARCHY},
+    {"www.dailybyte.news", PG_NEWS},
+    {"www.dailybyte.news/twoscreens", PG_NEWS_TWO},
+    {"www.dailybyte.news/modem", PG_NEWS_MODEM},
+    {"www.weathernow.web", PG_WEATHER},
+    {"www.chatcafe.web", PG_CHAT},
+    {"www.coolgames.web", PG_GAMES},
+    {"www.bytejokes.web", PG_JOKES},
+    {"www.homepagehut.web/~pixelpal", PG_PIXELPAL},
+    {"www.homepagehut.web/~pixelpal/guestbook", PG_GUESTBOOK},
+    {"www.3dsfans.web", PG_FANS},
+};
+#define NSITES ((int)(sizeof(SITES) / sizeof(SITES[0])))
+#define BR_HOME "www.panes95.com"
+
+/* chat room script: who, message, seconds after the page loads ("*" = room message) */
+static const struct { const char *who, *msg; int delay; } CHAT_SCRIPT[] = {
+    {"*", "Welcome to #lobby! Be nice and have fun.", 0},
+    {"SpeedyRay", "hey everyone", 1},
+    {"PixelPal", "hi Ray!! did u see my new home page?", 3},
+    {"SpeedyRay", "the one with the fire? its awesome", 5},
+    {"Floppy", "meow", 7},
+    {"PixelPal", "lol my cat is on the keyboard again", 9},
+    {"WebSurfer2000", "anyone wanna trade floppy disks?", 12},
+    {"SpeedyRay", "i only have the free ones that come in the mail", 14},
+    {"*", "WebSurfer2000 has left the chat (connection reset by mom)", 17},
+    {"PixelPal", "anyone else here surfing on a 3DS?", 20},
+    {"SpeedyRay", "whats a 3DS", 23},
+    {"Floppy", "meow meow", 26},
+};
+#define NCHAT ((int)(sizeof(CHAT_SCRIPT) / sizeof(CHAT_SCRIPT[0])))
+static const struct { const char *who, *msg; } CHAT_REPLIES[] = {
+    {"PixelPal", "lol yeah"}, {"SpeedyRay", "cool!!"}, {"Floppy", "meow"}, {"SpeedyRay", "no way"},
+    {"PixelPal", "same here :)"}, {"Floppy", "*purrs*"}, {"SpeedyRay", "haha"}, {"PixelPal", "totally"},
+    {"SpeedyRay", "brb, someone needs the phone line"}, {"PixelPal", "welcome to the chat!"},
+};
+#define NREPLIES ((int)(sizeof(CHAT_REPLIES) / sizeof(CHAT_REPLIES[0])))
+static struct { char who[24]; char msg[128]; u64 t; } br_chat[32];
+static int br_chatN = 0;
+
+/* guestbook */
+static const struct { const char *who, *date, *msg; } GB_STATIC[] = {
+    {"CoolDude99", "03/14/1996", "awesome page!!! love the fire"},
+    {"Floppy (the cat)", "04/01/1996", "meow. 10/10 would nap on this keyboard again"},
+    {"WebSurfer2000", "05/22/1996", "found ur page on Searchy. best under construction sign on the whole web"},
+};
+static struct { char date[16]; char msg[128]; } br_gb[16];
+static int br_gbN = 0;
+static bool br_gbLoaded = false;
+static void gbLoad(void)
+{
+    if (br_gbLoaded) return;
+    br_gbLoaded = true;
+    FILE *f = fopen(DATA_DIR "/guestbook.txt", "r");
+    if (!f) return;
+    char line[180];
+    while (br_gbN < 16 && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *bar = strchr(line, '|');
+        if (!bar) continue;
+        *bar = 0;
+        snprintf(br_gb[br_gbN].date, sizeof(br_gb[0].date), "%s", line);
+        snprintf(br_gb[br_gbN].msg, sizeof(br_gb[0].msg), "%s", bar + 1);
+        br_gbN++;
+    }
+    fclose(f);
+}
+static void gbAdd(const char *msg)
+{
+    gbLoad();
+    if (br_gbN == 16) { memmove(br_gb, br_gb + 1, sizeof(br_gb[0]) * 15); br_gbN = 15; }
+    time_t now = time(NULL);
+    struct tm *tm = gmtime(&now);
+    snprintf(br_gb[br_gbN].date, sizeof(br_gb[0].date), "%02d/%02d/%04d", tm->tm_mon + 1, tm->tm_mday, tm->tm_year + 1900);
+    snprintf(br_gb[br_gbN].msg, sizeof(br_gb[0].msg), "%s", msg);
+    for (char *c = br_gb[br_gbN].msg; *c; c++) if (*c == '\n' || *c == '|') *c = ' ';
+    br_gbN++;
+    mkdir(DATA_DIR, 0777);
+    FILE *f = fopen(DATA_DIR "/guestbook.txt", "w");
+    if (!f) return;
+    for (int i = 0; i < br_gbN; i++) fprintf(f, "%s|%s\n", br_gb[i].date, br_gb[i].msg);
+    fclose(f);
+}
+
+/* ---- browser state ---- */
+static const char *const *br_lines = PG_BLANK;
+static char br_url[256] = "about:blank";
+static char br_hist[24][256];
+static int br_hn = 0, br_hp = -1;
+static bool br_loading = false, br_dirty = true, br_hasChat = false;
+static u64 br_loadStart, br_loadDur, br_loadEnd;
+static int br_scroll = 0;
+static int br_cap = 0, br_dragY0, br_scroll0, br_part; /* page drag / scrollbar capture */
+static bool br_moved;
+static u64 br_rep;
+
+/* dynamic pages (search results, errors) */
+static char br_dynBuf[64][240];
+static const char *br_dynLines[65];
+static int br_dynN;
+static void dynAdd(const char *fmt, ...)
+{
+    if (br_dynN >= 64) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(br_dynBuf[br_dynN], sizeof(br_dynBuf[0]), fmt, ap);
+    va_end(ap);
+    br_dynLines[br_dynN] = br_dynBuf[br_dynN];
+    br_dynN++;
+    br_dynLines[br_dynN] = NULL;
+}
+
+/* ---- layout ---- */
+enum { LI_TEXT, LI_BULLET, LI_HR, LI_MARQ, LI_IMG, LI_SEARCH, LI_BTN, LI_ROW };
+typedef struct {
+    u8 type, bold, blink, under, img, header;
+    float sc;
+    u32 col;
+    s16 x, y, w, h, len;
+    const char *s, *url;
+} BItem;
+#define BR_MAXI 500
+static BItem br_it[BR_MAXI];
+static int br_n = 0, br_totalH = 0, br_lw = 0, br_layoutSig = -1;
+static u64 br_layoutT = 0;
+static char br_pool[20000];
+static int br_poolN = 0;
+static char br_title[96] = "";
+static u32 br_bg, br_fg, br_link;
+
+enum { WI_LOGO, WI_SEARCHY, WI_CONSTR, WI_COUNTER, WI_SUN, WI_FIRE, WI_EMAIL, WI_RAINBOW, WI_GLOBE, WI_COUNT };
+static const struct { const char *name; int w, h; } WIMG[WI_COUNT] = {
+    {"logo", 120, 64}, {"searchy", 0, 40}, {"construction", 172, 40}, {"counter", 88, 22}, {"sun", 120, 50},
+    {"fire", 160, 26}, {"email", 36, 28}, {"rainbow", 0, 8}, {"globe", 44, 44},
+};
+
+static char *brPool(const char *s, int n)
+{
+    if (n < 0) n = strlen(s);
+    if (br_poolN + n + 1 > (int)sizeof(br_pool)) return (char *)"";
+    char *p = br_pool + br_poolN;
+    memcpy(p, s, n);
+    p[n] = 0;
+    br_poolN += n + 1;
+    return p;
+}
+static BItem *brAdd(int type, int x, int y, int w, int h)
+{
+    static BItem dummy;
+    if (br_n >= BR_MAXI) return &dummy;
+    BItem *it = &br_it[br_n++];
+    memset(it, 0, sizeof(*it));
+    it->type = type; it->x = x; it->y = y; it->w = w; it->h = h;
+    it->sc = S_UI;
+    it->col = br_fg;
+    return it;
+}
+static void brAddText(const char *s, float sc, bool bold, bool center, u32 col, const char *url, int indent,
+                      bool bullet, bool blink, int cwid, int *y)
+{
+    int st[64], ln[64];
+    int n = wrapText(s, sc, cwid - indent, st, ln, 64);
+    int lh = (int)(lineH(sc) + 1.5f);
+    const char *base = brPool(s, -1);
+    const char *u = url ? brPool(url, -1) : NULL;
+    for (int i = 0; i < n; i++) {
+        float w = textWn(base + st[i], ln[i], sc) + (bold ? 1 : 0);
+        int x = center ? (int)((cwid - w) / 2) : indent;
+        BItem *it = brAdd(LI_TEXT, x, *y, (int)w + 1, lh);
+        it->s = base + st[i];
+        it->len = ln[i];
+        it->sc = sc;
+        it->bold = bold;
+        it->col = col;
+        it->url = u;
+        it->blink = blink;
+        it->under = u != NULL;
+        if (bullet && i == 0) {
+            BItem *b = brAdd(LI_BULLET, indent - 9, *y, 4, lh);
+            b->col = col;
+        }
+        *y += lh;
+    }
+}
+
+static int batteryPct(void)
+{
+    u8 lvl = 0;
+    PTMU_GetBatteryLevel(&lvl);
+    return (lvl > 5 ? 5 : lvl) * 20;
+}
+static void brExpand(char *out, int sz, const char *in)
+{
+    time_t now = time(NULL);
+    struct tm *tm = gmtime(&now);
+    int o = 0;
+    while (*in && o < sz - 1) {
+        char rep[160];
+        int tl = 0;
+        rep[0] = 0;
+        if (*in == '{') {
+            const char *e = strchr(in, '}');
+            if (e && e - in < 16) {
+                char tok[16];
+                int n = e - in - 1;
+                memcpy(tok, in + 1, n);
+                tok[n] = 0;
+                tl = n + 2;
+                if (!strcmp(tok, "NAME")) snprintf(rep, sizeof(rep), "%s", g_osName);
+                else if (!strcmp(tok, "BROWSER")) snprintf(rep, sizeof(rep), "%s", g_browserName);
+                else if (!strcmp(tok, "DATE")) snprintf(rep, sizeof(rep), "%s, %s %d, %d", WDAYS[tm->tm_wday], MONTHS[tm->tm_mon], tm->tm_mday, tm->tm_year + 1900);
+                else if (!strcmp(tok, "TIME")) timeStr(rep, sizeof(rep), false);
+                else if (!strcmp(tok, "MODEL")) snprintf(rep, sizeof(rep), "%s", g_new3ds ? "New Nintendo 3DS" : "Nintendo 3DS");
+                else if (!strcmp(tok, "BATTERY")) {
+                    u8 chg = 0;
+                    PTMU_GetBatteryChargeState(&chg);
+                    snprintf(rep, sizeof(rep), "%d%%%s", batteryPct(), chg ? " (charging)" : "");
+                } else if (!strcmp(tok, "WIFI")) {
+                    static const char *ws[4] = {"No signal", "Weak", "Good", "Excellent"};
+                    u8 s = osGetWifiStrength();
+                    snprintf(rep, sizeof(rep), "%s", ws[s > 3 ? 3 : s]);
+                } else if (!strcmp(tok, "UPTIME")) {
+                    u64 up = (g_now - g_bootTime) / 1000;
+                    snprintf(rep, sizeof(rep), "%lluh %02llum %02llus", up / 3600, (up / 60) % 60, up % 60);
+                } else if (!strcmp(tok, "MEM")) snprintf(rep, sizeof(rep), "%lu KB", (unsigned long)(osGetMemRegionFree(MEMREGION_APPLICATION) / 1024));
+                else if (!strcmp(tok, "JOKE")) snprintf(rep, sizeof(rep), "%s", JOKES[(now / 60) % NJOKES]);
+                else if (tok[0] == 'D' && tok[1] >= '1' && tok[1] <= '7' && !tok[2]) snprintf(rep, sizeof(rep), "%s", WDAYS[(tm->tm_wday + tok[1] - '0') % 7]);
+                else tl = 0;
+            }
+        }
+        if (tl) {
+            for (char *r = rep; *r && o < sz - 1; r++) out[o++] = *r;
+            in += tl;
+        } else out[o++] = *in++;
+    }
+    out[o] = 0;
+}
+
+static int brChatRevealed(void)
+{
+    int n = 0;
+    if (br_loading) return 0;
+    for (int i = 0; i < NCHAT; i++)
+        if (br_loadEnd + CHAT_SCRIPT[i].delay * 1000ULL <= g_now) n++;
+    for (int i = 0; i < br_chatN; i++)
+        if (br_chat[i].t <= g_now) n++;
+    return n;
+}
+static u32 chatColor(const char *who)
+{
+    static const u32 c[5] = {COL(0, 0, 200), COL(170, 0, 0), COL(0, 120, 0), COL(140, 0, 140), COL(0, 110, 130)};
+    u32 h = 0;
+    for (; *who; who++) h = h * 31 + (u8)*who;
+    return c[h % 5];
+}
+static void brLayoutChat(int cwid, int *y)
+{
+    int i = 0, j = 0;
+    char line[200];
+    while (!br_loading) {
+        u64 ti = i < NCHAT ? br_loadEnd + CHAT_SCRIPT[i].delay * 1000ULL : ~0ULL;
+        u64 tj = j < br_chatN ? br_chat[j].t : ~0ULL;
+        u64 t = ti < tj ? ti : tj;
+        if (t > g_now) break;
+        const char *who, *msg;
+        if (ti <= tj) { who = CHAT_SCRIPT[i].who; msg = CHAT_SCRIPT[i].msg; i++; }
+        else { who = br_chat[j].who; msg = br_chat[j].msg; j++; }
+        if (!strcmp(who, "*")) {
+            snprintf(line, sizeof(line), "*** %s", msg);
+            brAddText(line, S_SM + 0.02f, false, false, K_SHADOW, NULL, 0, false, false, cwid, y);
+        } else {
+            snprintf(line, sizeof(line), "<%s> %s", who, msg);
+            brAddText(line, S_UI, !strcmp(who, "You"), false, !strcmp(who, "You") ? K_BLACK : chatColor(who), NULL, 0, false, false, cwid, y);
+        }
+        *y += 2;
+    }
+    *y += 4;
+    const char *label = "Say something...";
+    BItem *b = brAdd(LI_BTN, 0, *y, (int)textW(label, S_UI) + 24, 22);
+    b->s = brPool(label, -1);
+    b->len = strlen(label);
+    b->url = brPool("act:say", -1);
+    *y += 26;
+}
+static void brLayoutGuestbook(int cwid, int *y)
+{
+    gbLoad();
+    char line[200];
+    int total = (int)(sizeof(GB_STATIC) / sizeof(GB_STATIC[0])) + br_gbN;
+    for (int k = total - 1; k >= 0; k--) { /* newest first */
+        const char *who, *date, *msg;
+        if (k >= (int)(sizeof(GB_STATIC) / sizeof(GB_STATIC[0]))) {
+            int u = k - (int)(sizeof(GB_STATIC) / sizeof(GB_STATIC[0]));
+            who = "You (on a 3DS)"; date = br_gb[u].date; msg = br_gb[u].msg;
+        } else { who = GB_STATIC[k].who; date = GB_STATIC[k].date; msg = GB_STATIC[k].msg; }
+        snprintf(line, sizeof(line), "%s - %s", who, date);
+        brAddText(line, 0.46f, true, false, br_link, NULL, 0, false, false, cwid, y);
+        brAddText(msg, S_UI, false, false, br_fg, NULL, 0, false, false, cwid, y);
+        *y += 6;
+    }
+    const char *label = "Sign the Guestbook";
+    BItem *b = brAdd(LI_BTN, 0, *y, (int)textW(label, S_UI) + 24, 22);
+    b->s = brPool(label, -1);
+    b->len = strlen(label);
+    b->url = brPool("act:sign", -1);
+    *y += 26;
+}
+
+static void brLayout(int cwid)
+{
+    br_n = 0;
+    br_poolN = 0;
+    br_hasChat = false;
+    br_bg = K_WHITE; br_fg = K_BLACK; br_link = COL(0, 0, 238);
+    snprintf(br_title, sizeof(br_title), "%s", br_url);
+    int y = 6;
+    bool prevRow = false;
+    char ex[600];
+    for (int i = 0; br_lines && br_lines[i]; i++) {
+        brExpand(ex, sizeof(ex), br_lines[i]);
+        const char *a = ex;
+        bool isRow = !strncmp(a, "ROW:", 4);
+        if (prevRow && !isRow) y += 6;
+        int r, g, b;
+        if (!strncmp(a, "T:", 2)) snprintf(br_title, sizeof(br_title), "%s", a + 2);
+        else if (sscanf(a, "BG:%d,%d,%d", &r, &g, &b) == 3) br_bg = COL(r, g, b);
+        else if (sscanf(a, "FG:%d,%d,%d", &r, &g, &b) == 3) br_fg = COL(r, g, b);
+        else if (sscanf(a, "LK:%d,%d,%d", &r, &g, &b) == 3) br_link = COL(r, g, b);
+        else if (!strncmp(a, "H1:", 3)) { y += 2; brAddText(a + 3, 0.62f, true, false, br_fg, NULL, 0, false, false, cwid, &y); y += 4; }
+        else if (!strncmp(a, "H2:", 3)) { y += 4; brAddText(a + 3, 0.5f, true, false, br_fg, NULL, 0, false, false, cwid, &y); y += 2; }
+        else if (!strncmp(a, "P:", 2)) { brAddText(a + 2, S_UI, false, false, br_fg, NULL, 0, false, false, cwid, &y); y += 5; }
+        else if (!strncmp(a, "C:", 2)) { brAddText(a + 2, S_UI, false, true, br_fg, NULL, 0, false, false, cwid, &y); y += 4; }
+        else if (!strncmp(a, "BL:", 3)) { brAddText(a + 3, 0.5f, true, true, COL(255, 60, 60), NULL, 0, false, true, cwid, &y); y += 4; }
+        else if (!strncmp(a, "LI:", 3)) { brAddText(a + 3, S_UI, false, false, br_fg, NULL, 14, true, false, cwid, &y); y += 2; }
+        else if (!strncmp(a, "L:", 2) || !strncmp(a, "LL:", 3)) {
+            bool bul = a[1] == 'L';
+            const char *spec = a + (bul ? 3 : 2);
+            const char *bar = strchr(spec, '|');
+            char url[200];
+            int ul = bar ? (int)(bar - spec) : (int)strlen(spec);
+            if (ul > 199) ul = 199;
+            memcpy(url, spec, ul);
+            url[ul] = 0;
+            brAddText(bar ? bar + 1 : spec, S_UI, false, false, br_link, url, bul ? 14 : 0, bul, false, cwid, &y);
+            y += bul ? 3 : 5;
+        } else if (!strncmp(a, "BTN:", 4)) {
+            const char *bar = strchr(a + 4, '|');
+            if (bar) {
+                BItem *it = brAdd(LI_BTN, 0, y, (int)textW(bar + 1, S_UI) + 24, 22);
+                it->s = brPool(bar + 1, -1);
+                it->len = strlen(bar + 1);
+                it->url = brPool(a + 4, bar - (a + 4));
+                y += 26;
+            }
+        } else if (!strcmp(a, "HR")) { brAdd(LI_HR, 0, y, cwid, 10); y += 10; }
+        else if (!strcmp(a, "GAP")) y += 8;
+        else if (!strncmp(a, "MQ:", 3)) {
+            BItem *it = brAdd(LI_MARQ, 0, y, cwid, 16);
+            it->s = brPool(a + 3, -1);
+            it->len = strlen(a + 3);
+            it->col = br_link;
+            y += 18;
+        } else if (!strncmp(a, "IMG:", 4)) {
+            for (int k = 0; k < WI_COUNT; k++)
+                if (!strcmp(a + 4, WIMG[k].name)) {
+                    int w = WIMG[k].w ? WIMG[k].w : cwid;
+                    BItem *it = brAdd(LI_IMG, (cwid - w) / 2, y, w, WIMG[k].h);
+                    it->img = k;
+                    y += WIMG[k].h + 4;
+                }
+        } else if (!strcmp(a, "SEARCH")) { brAdd(LI_SEARCH, (cwid - 214) / 2, y, 214, 22); y += 28; }
+        else if (isRow) {
+            BItem *it = brAdd(LI_ROW, 0, y, cwid, 15);
+            it->s = brPool(a + 4, -1);
+            it->header = !prevRow;
+            y += 15;
+        } else if (!strcmp(a, "CHATROOM")) { br_hasChat = true; brLayoutChat(cwid, &y); }
+        else if (!strcmp(a, "GUESTBOOK")) brLayoutGuestbook(cwid, &y);
+        prevRow = isRow;
+    }
+    br_totalH = y + 10;
+    br_lw = cwid;
+    snprintf(W[W_BROWSER].title, sizeof(W[W_BROWSER].title), "%s - %s", br_title, g_browserName);
+}
+
+/* ---- navigation ---- */
+static void brNorm(char *out, int sz, const char *in)
+{
+    while (*in == ' ') in++;
+    if (!strncasecmp(in, "http://", 7)) in += 7;
+    else if (!strncasecmp(in, "https://", 8)) in += 8;
+    int o = 0;
+    for (; *in && o < sz - 1; in++) out[o++] = tolower((unsigned char)*in);
+    out[o] = 0;
+    while (o > 0 && (out[o - 1] == '/' || out[o - 1] == ' ')) out[--o] = 0;
+}
+static int brFindSite(const char *norm)
+{
+    const char *n2 = strncmp(norm, "www.", 4) ? norm : norm + 4;
+    for (int i = 0; i < NSITES; i++) {
+        const char *s2 = strncmp(SITES[i].url, "www.", 4) ? SITES[i].url : SITES[i].url + 4;
+        if (!strcmp(n2, s2)) return i;
+    }
+    return -1;
+}
+static const char *siteLine(int si, const char *prefix)
+{
+    for (int i = 0; SITES[si].lines[i]; i++)
+        if (!strncmp(SITES[si].lines[i], prefix, strlen(prefix))) return SITES[si].lines[i] + strlen(prefix);
+    return "";
+}
+static void brBuildSearch(const char *q)
+{
+    br_dynN = 0;
+    dynAdd("T:Searchy! results for \"%s\"", q);
+    dynAdd("IMG:searchy");
+    dynAdd("SEARCH");
+    char words[8][40];
+    int nw = 0;
+    const char *p = q;
+    while (*p && nw < 8) {
+        while (*p == ' ') p++;
+        int l = 0;
+        while (*p && *p != ' ' && l < 39) words[nw][l++] = *p++;
+        while (*p && *p != ' ') p++;
+        words[nw][l] = 0;
+        if (l >= 2) nw++;
+    }
+    int score[NSITES], order[NSITES], found = 0;
+    for (int s = 0; s < NSITES; s++) {
+        score[s] = 0;
+        order[s] = s;
+        for (int w = 0; w < nw; w++) {
+            if (strcasestr(SITES[s].url, words[w])) score[s] += 2;
+            for (int i = 0; SITES[s].lines[i]; i++)
+                if (strcasestr(SITES[s].lines[i], words[w])) score[s] += !strncmp(SITES[s].lines[i], "T:", 2) ? 3 : 1;
+        }
+        if (score[s]) found++;
+    }
+    for (int a = 0; a < NSITES; a++)
+        for (int b = a + 1; b < NSITES; b++)
+            if (score[order[b]] > score[order[a]]) { int t = order[a]; order[a] = order[b]; order[b] = t; }
+    dynAdd("C:Searchy found %d page%s for \"%s\"", found, found == 1 ? "" : "s", q);
+    dynAdd("HR");
+    char ex[300];
+    for (int k = 0; k < NSITES && score[order[k]]; k++) {
+        int s = order[k];
+        brExpand(ex, sizeof(ex), siteLine(s, "T:"));
+        dynAdd("L:%s|%s", SITES[s].url, ex);
+        brExpand(ex, sizeof(ex), siteLine(s, "P:")[0] ? siteLine(s, "P:") : siteLine(s, "C:"));
+        if (strlen(ex) > 110) strcpy(ex + 107, "...");
+        if (ex[0]) dynAdd("P:%s", ex);
+        dynAdd("C:http://%s/", SITES[s].url);
+    }
+    if (!found) {
+        dynAdd("P:Sorry, Searchy couldn't find any pages about \"%s\".", q);
+        dynAdd("P:Try searching for news, games, weather, chat or jokes.");
+    }
+    dynAdd("HR");
+    dynAdd("C:Searchy! - Finding stuff since 1995");
+}
+static void brBuildError(const char *url)
+{
+    br_dynN = 0;
+    dynAdd("T:Cannot find server");
+    dynAdd("IMG:globe");
+    dynAdd("H2:This page could not be found");
+    dynAdd("P:{BROWSER} could not find the Web site \"%s\". It may be busy, it may have moved, or it may never have existed at all.", url);
+    dynAdd("HR");
+    dynAdd("P:You can try:");
+    dynAdd("LI:Checking that the address is spelled correctly.");
+    dynAdd("LI:Pressing the Refresh button to try again.");
+    dynAdd("LI:Searching for it on Searchy:");
+    dynAdd("SEARCH");
+    dynAdd("LL:" BR_HOME "|Go to the home page");
+}
+static void brEncodeQuery(char *out, int sz, const char *q)
+{
+    int o = 0;
+    for (; *q && o < sz - 1; q++) out[o++] = *q == ' ' ? '+' : *q;
+    out[o] = 0;
+}
+static const int APPLINKS_W[] = {W_MINES, W_PAINT, W_CALC, W_NOTEPAD, W_CLOCK, W_TASKMGR};
+static const char *APPLINKS[] = {"mines", "paint", "calc", "notepad", "clock", "taskmgr"};
+enum { KB_NONE, KB_NOTEPAD, KB_URL, KB_SEARCH, KB_CHAT, KB_GUEST };
+static int g_kbKind = KB_NONE;
+
+static void brOpen(const char *url, bool addHist)
+{
+    if (!strncmp(url, "app:", 4)) {
+        for (int i = 0; i < (int)(sizeof(APPLINKS) / sizeof(APPLINKS[0])); i++)
+            if (!strcmp(url + 4, APPLINKS[i])) openWin(APPLINKS_W[i]);
+        return;
+    }
+    if (!strncmp(url, "act:", 4)) {
+        if (!strcmp(url + 4, "say")) g_kbKind = KB_CHAT;
+        else if (!strcmp(url + 4, "sign")) g_kbKind = KB_GUEST;
+        else if (!strcmp(url + 4, "search")) g_kbKind = KB_SEARCH;
+        return;
+    }
+    char norm[256];
+    brNorm(norm, sizeof(norm), url);
+    if (!norm[0]) return;
+    const char *sp = strstr(norm, "searchy.web/search?q=");
+    if (sp) {
+        char q[100];
+        int o = 0;
+        for (const char *c = sp + strlen("searchy.web/search?q="); *c && o < 99; c++) q[o++] = *c == '+' ? ' ' : *c;
+        q[o] = 0;
+        brBuildSearch(q);
+        br_lines = br_dynLines;
+        char enc[120];
+        brEncodeQuery(enc, sizeof(enc), q);
+        snprintf(br_url, sizeof(br_url), "www.searchy.web/search?q=%s", enc);
+    } else if (!strcmp(norm, "favorites")) {
+        br_lines = PG_FAV;
+        snprintf(br_url, sizeof(br_url), "favorites");
+    } else if (!strcmp(norm, "about:blank")) {
+        br_lines = PG_BLANK;
+        snprintf(br_url, sizeof(br_url), "about:blank");
+    } else {
+        int si = brFindSite(norm);
+        if (si >= 0) {
+            br_lines = SITES[si].lines;
+            if (br_lines == PG_CHAT) br_chatN = 0;
+            snprintf(br_url, sizeof(br_url), "%s", SITES[si].url);
+        } else if (!strchr(norm, '.')) { /* not an address: search for it instead */
+            char enc[120];
+            brEncodeQuery(enc, sizeof(enc), norm);
+            char s[160];
+            snprintf(s, sizeof(s), "www.searchy.web/search?q=%s", enc);
+            brOpen(s, addHist);
+            return;
+        } else {
+            brBuildError(norm);
+            br_lines = br_dynLines;
+            snprintf(br_url, sizeof(br_url), "%s", norm);
+        }
+    }
+    if (addHist) {
+        if (br_hp + 1 >= 24) { memmove(br_hist, br_hist + 1, sizeof(br_hist[0]) * 23); br_hp--; }
+        br_hp++;
+        snprintf(br_hist[br_hp], sizeof(br_hist[0]), "%s", br_url);
+        br_hn = br_hp + 1;
+    }
+    br_loading = true;
+    br_loadStart = g_now;
+    br_loadDur = 450 + rand() % 900;
+    br_scroll = 0;
+    br_dirty = true;
+}
+static void brTick(void)
+{
+    if (br_loading && g_now - br_loadStart >= br_loadDur) {
+        br_loading = false;
+        br_loadEnd = g_now;
+        br_dirty = true;
+    }
+}
+static void brChatSay(const char *msg)
+{
+    for (int k = 0; k < 2; k++) {
+        if (br_chatN == 32) { memmove(br_chat, br_chat + 1, sizeof(br_chat[0]) * 31); br_chatN = 31; }
+        int r = rand() % NREPLIES;
+        const char *who = k == 0 ? "You" : CHAT_REPLIES[r].who;
+        const char *m = k == 0 ? msg : CHAT_REPLIES[r].msg;
+        u64 t = k == 0 ? g_now : g_now + 1500 + rand() % 2000;
+        int pos = br_chatN;
+        while (pos > 0 && br_chat[pos - 1].t > t) pos--;
+        memmove(br_chat + pos + 1, br_chat + pos, sizeof(br_chat[0]) * (br_chatN - pos));
+        snprintf(br_chat[pos].who, sizeof(br_chat[0].who), "%s", who);
+        snprintf(br_chat[pos].msg, sizeof(br_chat[0].msg), "%s", m);
+        for (char *c = br_chat[pos].msg; *c; c++) if (*c == '\n') *c = ' ';
+        br_chat[pos].t = t;
+        br_chatN++;
+    }
+    br_dirty = true;
+}
+static void brDisplayUrl(char *out, int sz)
+{
+    if (!strcmp(br_url, "favorites")) snprintf(out, sz, "Favorites");
+    else if (!strcmp(br_url, "about:blank")) snprintf(out, sz, "about:blank");
+    else if (strchr(br_url, '?')) snprintf(out, sz, "http://%s", br_url);
+    else snprintf(out, sz, "http://%s/", br_url);
+}
+/* the on-screen keyboard for the address bar, searches, chat and the guestbook */
+static void brKeyboard(int kind)
+{
+    static char buf[600];
+    char init[300] = "";
+    const char *hint = "", *ok = "OK";
+    int maxc = kind == KB_URL ? 150 : kind == KB_GUEST ? 120 : 80;
+    switch (kind) {
+    case KB_URL: hint = "Type a Web address"; ok = "Go"; brDisplayUrl(init, sizeof(init)); break;
+    case KB_SEARCH: hint = "Search the Web with Searchy!"; ok = "Search"; break;
+    case KB_CHAT: hint = "Say something to the room"; ok = "Send"; break;
+    case KB_GUEST: hint = "Write a message for the guestbook"; ok = "Sign"; break;
+    }
+    SwkbdState kb;
+    swkbdInit(&kb, SWKBD_TYPE_NORMAL, 2, maxc);
+    if (init[0]) swkbdSetInitialText(&kb, init);
+    swkbdSetHintText(&kb, hint);
+    swkbdSetValidation(&kb, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+    swkbdSetButton(&kb, SWKBD_BUTTON_LEFT, "Cancel", false);
+    swkbdSetButton(&kb, SWKBD_BUTTON_RIGHT, ok, true);
+    buf[0] = 0;
+    if (swkbdInputText(&kb, buf, sizeof(buf)) != SWKBD_BUTTON_RIGHT || !buf[0]) return;
+    switch (kind) {
+    case KB_URL: brOpen(buf, true); break;
+    case KB_SEARCH: {
+        char enc[200], u[260];
+        brEncodeQuery(enc, sizeof(enc), buf);
+        snprintf(u, sizeof(u), "www.searchy.web/search?q=%s", enc);
+        brOpen(u, true);
+        break;
+    }
+    case KB_CHAT: brChatSay(buf); break;
+    case KB_GUEST: gbAdd(buf); br_dirty = true; sndDing(); break;
+    }
+}
+
+/* ---- drawing ---- */
+#define BR_PAGE_Y 44
+#define BR_STAT_H 17
+#define BR_OX 9
+static int brPageH(int ch) { return ch - BR_PAGE_Y - BR_STAT_H; }
+static int brVis(int ch) { return brPageH(ch) - 4; }
+static int brCW(int cw) { return cw - 4 - 4 - 13 - 10; }
+static void brClamp(int ch)
+{
+    int mx = br_totalH - brVis(ch);
+    if (mx < 0) mx = 0;
+    if (br_scroll > mx) br_scroll = mx;
+    if (br_scroll < 0) br_scroll = 0;
+}
+static void brEnsureLayout(int cw, int ch)
+{
+    int cwid = brCW(cw);
+    int sig = br_hasChat ? brChatRevealed() : 0;
+    if (!br_dirty && br_lw == cwid && g_now - br_layoutT < 1000 && sig == br_layoutSig) return;
+    int prevSig = br_layoutSig;
+    brLayout(cwid);
+    br_layoutT = g_now;
+    br_layoutSig = br_hasChat ? brChatRevealed() : 0;
+    br_dirty = false;
+    /* in the chat room, new messages scroll into view unless the page is being dragged */
+    if (br_hasChat && br_layoutSig != prevSig && br_cap != 1) br_scroll = br_totalH;
+    brClamp(ch);
+}
+static u32 hueCol(float h)
+{
+    h = fmodf(h, 360.0f);
+    if (h < 0) h += 360;
+    float x = 1 - fabsf(fmodf(h / 60.0f, 2) - 1);
+    float r = 0, g = 0, b = 0;
+    if (h < 60) { r = 1; g = x; } else if (h < 120) { r = x; g = 1; } else if (h < 180) { g = 1; b = x; }
+    else if (h < 240) { g = x; b = 1; } else if (h < 300) { r = x; b = 1; } else { r = 1; b = x; }
+    return COL((int)(r * 255), (int)(g * 255), (int)(b * 255));
+}
+static void drawGlobe(float cx, float cy, float r, float ph)
+{
+    /* longitude, latitude (fraction of r), width, height of each landmass */
+    static const float LAND[][4] = {{0.0f, -0.38f, 0.42f, 0.30f}, {0.35f, 0.18f, 0.30f, 0.42f}, {1.9f, -0.30f, 0.50f, 0.34f},
+                                    {2.3f, 0.30f, 0.28f, 0.30f},  {3.7f, -0.05f, 0.36f, 0.52f}, {5.0f, 0.42f, 0.30f, 0.20f}};
+    C2D_DrawCircleSolid(cx, cy, Z, r + 1, K_BLACK);
+    C2D_DrawCircleSolid(cx, cy, Z, r, COL(30, 90, 220));
+    for (int k = 0; k < 6; k++) {
+        float lon = ph + LAND[k][0], c = cosf(lon);
+        if (c < 0.2f) continue;
+        float lat = LAND[k][1], half = sqrtf(1 - lat * lat) * r;
+        float x = cx + sinf(lon) * half * 0.85f, y = cy + lat * r;
+        float w = LAND[k][2] * r * c, h = LAND[k][3] * r;
+        C2D_DrawEllipseSolid(x - w, y - h, Z, w * 2, h * 2, COL(40, 170, 60));
+    }
+    C2D_DrawCircleSolid(cx - r * 0.38f, cy - r * 0.38f, Z, r * 0.28f, COLA(255, 255, 255, 60));
+}
+static void drawWebImg(int id, float x, float y, float w, float h)
+{
+    float t = (float)(g_now % 1000000);
+    switch (id) {
+    case WI_LOGO: drawWaveLogo(x + 50, y + 4, 64, 56, t / 650.0f); break;
+    case WI_SEARCHY: {
+        static const char *word = "Searchy!";
+        static const u32 cols[8] = {COL(0, 70, 220), COL(220, 30, 30), COL(240, 180, 0), COL(0, 70, 220),
+                                    COL(0, 150, 60), COL(220, 30, 30), COL(240, 120, 0), COL(140, 0, 170)};
+        float sc = 0.95f, tw = textW(word, sc), xx = x + (w - tw) / 2;
+        for (int i = 0; word[i]; i++) {
+            char b[2] = {word[i], 0};
+            float bob = sinf(t / 300.0f + i * 0.8f) * 1.5f;
+            textB(xx + 1, y + 6 + bob + 1, sc, COLA(0, 0, 0, 60), b);
+            textB(xx, y + 6 + bob, sc, cols[i], b);
+            xx += charW(word[i], sc);
+        }
+        break;
+    }
+    case WI_CONSTR: {
+        fill(x, y + 4, w, 32, COL(255, 210, 0));
+        for (float sx = x + 4; sx + 10 <= x + w; sx += 18) {
+            C2D_DrawTriangle(sx, y + 4, K_BLACK, sx + 9, y + 4, K_BLACK, sx, y + 20, K_BLACK, Z);
+            C2D_DrawTriangle(sx + 9, y + 36, K_BLACK, sx + 18 > x + w ? x + w : sx + 18, y + 36, K_BLACK, sx + 18 > x + w ? x + w : sx + 18, y + 20, K_BLACK, Z);
+        }
+        frame4(x, y + 4, w, 32, K_BLACK, K_BLACK, K_BLACK, K_BLACK);
+        fill(x + 16, y + 12, w - 32, 16, K_BLACK);
+        textC(x + w / 2, y + 12 + (16 - lineH(0.4f)) / 2, 0.4f, COL(255, 210, 0), "UNDER CONSTRUCTION");
+        break;
+    }
+    case WI_COUNTER: {
+        char d[8];
+        snprintf(d, sizeof(d), "%06u", (unsigned)(1000 + (time(NULL) / 37) % 90000));
+        fill(x, y, w, h, K_SHADOW);
+        for (int i = 0; i < 6; i++) {
+            fill(x + 3 + i * 14, y + 2, 12, 18, K_BLACK);
+            char b[2] = {d[i], 0};
+            textC(x + 9 + i * 14, y + 11 - lineH(0.48f) / 2, 0.48f, COL(80, 255, 80), b);
+        }
+        break;
+    }
+    case WI_SUN: {
+        float cx = x + 34, cy = y + 25, rot = t / 900.0f;
+        for (int k = 0; k < 10; k++) {
+            float a = rot + k * (float)M_PI / 5;
+            C2D_DrawLine(cx + cosf(a) * 15, cy + sinf(a) * 15, COL(255, 170, 0), cx + cosf(a) * 22, cy + sinf(a) * 22, COL(255, 170, 0), 2.5f, Z);
+        }
+        C2D_DrawCircleSolid(cx, cy, Z, 13, COL(255, 210, 0));
+        float cl = x + 70 + sinf(t / 700.0f) * 4;
+        C2D_DrawEllipseSolid(cl, y + 22, Z, 44, 20, K_WHITE);
+        C2D_DrawEllipseSolid(cl + 10, y + 12, Z, 24, 20, K_WHITE);
+        break;
+    }
+    case WI_FIRE: {
+        for (int i = 0; i < 16; i++) {
+            float fx = x + i * 10, fh = 14 + 9 * (0.5f + 0.5f * sinf(t / 90.0f + i * 1.7f));
+            C2D_DrawTriangle(fx, y + h, COL(220, 30, 0), fx + 10, y + h, COL(220, 30, 0), fx + 5, y + h - fh, COL(255, 140, 0), Z);
+            C2D_DrawTriangle(fx + 2.5f, y + h, COL(255, 200, 0), fx + 7.5f, y + h, COL(255, 200, 0), fx + 5, y + h - fh * 0.55f, COL(255, 255, 160), Z);
+        }
+        break;
+    }
+    case WI_EMAIL: {
+        float by = y + 4 + sinf(t / 200.0f) * 3;
+        fill(x + 3, by, 30, 20, K_BLACK);
+        fill(x + 4, by + 1, 28, 18, K_WHITE);
+        C2D_DrawLine(x + 4, by + 1, K_BLACK, x + 18, by + 11, K_BLACK, 1, Z);
+        C2D_DrawLine(x + 32, by + 1, K_BLACK, x + 18, by + 11, K_BLACK, 1, Z);
+        break;
+    }
+    case WI_RAINBOW: {
+        int n = 32;
+        for (int i = 0; i < n; i++) fill(x + w * i / n, y + 2, w / n + 1, 4, hueCol(i * 360.0f / n - t / 6.0f));
+        break;
+    }
+    case WI_GLOBE: drawGlobe(x + w / 2, y + h / 2, h / 2 - 2, t / 400.0f); break;
+    }
+}
+static void brMarquee(float x, float y, float w, const char *s, u32 col)
+{
+    float tw = textW(s, S_UI);
+    float off = x + w - fmodf((g_now - br_loadEnd) / 22.0f, w + tw);
+    const u8 *p = (const u8 *)s;
+    char b[8];
+    while (*p) {
+        u32 cp;
+        ssize_t k = decode_utf8(&cp, p);
+        if (k <= 0 || k > 4) { p++; continue; }
+        float cw = charW(cp, S_UI);
+        if (off >= x && off + cw <= x + w && cp != ' ') {
+            memcpy(b, p, k);
+            b[k] = 0;
+            text(off, y, S_UI, col, b);
+        }
+        off += cw;
+        p += k;
+    }
+}
+static void brGlyph(int i, float x, float y, bool en)
+{
+    float cx = x + 13, cy = y + 10;
+    u32 g = en ? COL(0, 140, 0) : K_SHADOW;
+    switch (i) {
+    case 0:
+        C2D_DrawTriangle(cx - 8, cy, g, cx - 1, cy - 7, g, cx - 1, cy + 7, g, Z);
+        fill(cx - 1, cy - 3, 8, 6, g);
+        break;
+    case 1:
+        C2D_DrawTriangle(cx + 8, cy, g, cx + 1, cy - 7, g, cx + 1, cy + 7, g, Z);
+        fill(cx - 7, cy - 3, 8, 6, g);
+        break;
+    case 2:
+        C2D_DrawCircleSolid(cx, cy, Z, 7, en ? COL(210, 0, 0) : K_SHADOW);
+        C2D_DrawLine(cx - 3.5f, cy - 3.5f, K_WHITE, cx + 3.5f, cy + 3.5f, K_WHITE, 2, Z);
+        C2D_DrawLine(cx + 3.5f, cy - 3.5f, K_WHITE, cx - 3.5f, cy + 3.5f, K_WHITE, 2, Z);
+        break;
+    case 3: {
+        float px = cx + 6, py = cy;
+        for (int s = 1; s <= 10; s++) {
+            float a = s * 0.5f;
+            float nx = cx + cosf(a) * 6, ny = cy - sinf(a) * 6;
+            C2D_DrawLine(px, py, g, nx, ny, g, 2, Z);
+            px = nx; py = ny;
+        }
+        C2D_DrawTriangle(cx + 3, cy - 1, g, cx + 9, cy - 1, g, cx + 6, cy + 4, g, Z);
+        break;
+    }
+    case 4:
+        C2D_DrawTriangle(cx - 9, cy, COL(170, 0, 0), cx, cy - 8, COL(170, 0, 0), cx + 9, cy, COL(170, 0, 0), Z);
+        fill(cx - 6, cy, 12, 8, COL(240, 230, 190));
+        fill(cx - 1.5f, cy + 3, 4, 5, COL(120, 60, 0));
+        break;
+    case 5:
+        C2D_DrawLine(cx + 1, cy + 1, K_BLACK, cx + 7, cy + 7, K_BLACK, 3, Z);
+        C2D_DrawCircleSolid(cx - 2, cy - 2, Z, 6, K_BLACK);
+        C2D_DrawCircleSolid(cx - 2, cy - 2, Z, 4.2f, COL(190, 225, 255));
+        break;
+    case 6:
+        for (int k = 0; k < 5; k++) {
+            float a0 = -1.5708f + k * 1.2566f, a1 = a0 + 0.6283f, a2 = a0 - 0.6283f;
+            C2D_DrawTriangle(cx + cosf(a0) * 8, cy + sinf(a0) * 8, COL(255, 200, 0), cx + cosf(a1) * 3.5f, cy + sinf(a1) * 3.5f,
+                             COL(255, 200, 0), cx + cosf(a2) * 3.5f, cy + sinf(a2) * 3.5f, COL(255, 200, 0), Z);
+        }
+        C2D_DrawCircleSolid(cx, cy, Z, 3.6f, COL(255, 200, 0));
+        break;
+    }
+}
+static bool brCanBack(void) { return br_hp > 0; }
+static bool brCanFwd(void) { return br_hp < br_hn - 1; }
+
+static void brDraw(int t, int cx, int cy, int cw, int ch)
+{
+    brEnsureLayout(cw, ch);
+    brClamp(ch);
+    int px = cx + 2, py = cy + BR_PAGE_Y, pw = cw - 4, ph = brPageH(ch);
+    int cwid = brCW(cw);
+    fill(px + 2, py + 2, pw - 4 - 13, ph - 4, br_bg);
+    float reveal = 1e9f;
+    if (br_loading) {
+        float p = (float)(g_now - br_loadStart) / br_loadDur;
+        reveal = p < 0.3f ? -1 : (p - 0.3f) / 0.7f * (br_totalH + 20);
+    }
+    int ox = cx + BR_OX, oy = py + 2 - br_scroll;
+    /* link being pressed (shown in red) */
+    int hx = -9999, hy = -9999;
+    if (g_ptr.down && g_cap == CAP_APP && g_capWin == t && br_cap == 1 && !br_moved) {
+        hx = g_ptr.x - cx - BR_OX;
+        hy = g_ptr.y - cy - (BR_PAGE_Y + 2) + br_scroll;
+    }
+    char tmp[256];
+    for (int i = 0; i < br_n; i++) {
+        BItem *it = &br_it[i];
+        if (it->y > reveal) continue;
+        int iy = oy + it->y;
+        if (iy + it->h <= py || iy < cy || iy >= py + ph || iy + it->h > py + ph + BR_STAT_H - 1) continue;
+        int ix = ox + it->x;
+        switch (it->type) {
+        case LI_TEXT: {
+            if (it->blink && (g_now / 500) % 2) break;
+            int l = it->len > 255 ? 255 : it->len;
+            memcpy(tmp, it->s, l);
+            tmp[l] = 0;
+            bool act = it->url && in(hx, hy, it->x, it->y - 1, it->w, it->h + 2);
+            u32 c = act ? COL(255, 0, 0) : it->col;
+            if (it->bold) textB(ix, iy, it->sc, c, tmp);
+            else text(ix, iy, it->sc, c, tmp);
+            if (it->under) fill(ix, iy + lineH(it->sc) - 1, it->w - 1, 1, c);
+            break;
+        }
+        case LI_BULLET: fill(ix, iy + it->h / 2 - 2, 4, 4, it->col); break;
+        case LI_HR:
+            fill(ix, iy + 4, it->w, 1, K_SHADOW);
+            fill(ix, iy + 5, it->w, 1, K_WHITE);
+            break;
+        case LI_MARQ: brMarquee(ix, iy + 1, it->w, it->s, it->col); break;
+        case LI_IMG: drawWebImg(it->img, ix, iy, it->w, it->h); break;
+        case LI_SEARCH:
+            sunken(ix, iy + 1, 150, 20, K_WHITE);
+            text(ix + 5, iy + 1 + (20 - lineH(S_UI)) / 2, S_UI, K_SHADOW, "Type here to search");
+            button(t, ix + 156, iy, 58, 22, "Search", S_UI, K_BLACK);
+            break;
+        case LI_BTN: {
+            int l = it->len > 255 ? 255 : it->len;
+            memcpy(tmp, it->s, l);
+            tmp[l] = 0;
+            button(t, ix, iy, it->w, it->h, tmp, S_UI, K_BLACK);
+            break;
+        }
+        case LI_ROW: {
+            int ncol = 1;
+            for (const char *c = it->s; *c; c++) ncol += *c == '|';
+            float colw = (float)it->w / ncol;
+            const char *c = it->s;
+            for (int k = 0; k < ncol; k++) {
+                const char *e = strchr(c, '|');
+                int l = e ? (int)(e - c) : (int)strlen(c);
+                if (l > 255) l = 255;
+                memcpy(tmp, c, l);
+                tmp[l] = 0;
+                float x0 = ix + k * colw;
+                if (it->header) fill(x0, iy, colw, it->h, COLA(128, 128, 128, 90));
+                frame4(x0, iy, colw + 1, it->h + 1, K_SHADOW, K_SHADOW, COLA(0, 0, 0, 0), COLA(0, 0, 0, 0));
+                char fit[128];
+                fitText(fit, sizeof(fit), tmp, S_SM + 0.02f, colw - 6);
+                if (it->header) textB(x0 + 4, iy + 1, S_SM + 0.02f, br_fg, fit);
+                else text(x0 + 4, iy + 1, S_SM + 0.02f, br_fg, fit);
+                c = e ? e + 1 : c + l;
+            }
+            break;
+        }
+        }
+    }
+    (void)cwid;
+    /* browser chrome, drawn last so it covers anything that sticks out of the page */
+    fill(cx, cy, cw, BR_PAGE_Y, K_FACE);
+    for (int i = 0; i < 7; i++) {
+        int bx = cx + 2 + i * 28, by = cy + 2;
+        bool en = i == 0 ? brCanBack() : i == 1 ? brCanFwd() : i == 2 ? br_loading : true;
+        bool d = en && hot(t, bx, by, 26, 20);
+        if (d) pressedB(bx, by, 26, 20); else raised(bx, by, 26, 20);
+        brGlyph(i, bx + d, by + d, en);
+    }
+    sunken(cx + cw - 30, cy + 1, 28, 22, K_BLACK);
+    drawGlobe(cx + cw - 16, cy + 12, 8, br_loading ? g_now / 120.0f : 0.6f);
+    text(cx + 4, cy + 26, S_UI, K_BLACK, "Address");
+    sunken(cx + 46, cy + 24, cw - 46 - 30, 18, K_WHITE);
+    char addr[300], fit[200];
+    brDisplayUrl(addr, sizeof(addr));
+    fitText(fit, sizeof(fit), addr, S_UI, cw - 46 - 30 - 8);
+    text(cx + 50, cy + 24 + (18 - lineH(S_UI)) / 2, S_UI, K_BLACK, fit);
+    button(t, cx + cw - 28, cy + 24, 26, 18, "Go", S_UI, K_BLACK);
+    fill(cx, py + ph, cw, ch - BR_PAGE_Y - ph, K_FACE);
+    frame4(px, py, pw, ph, K_SHADOW, K_WHITE, K_BLACK, K_LIGHT);
+    drawVScroll(px + pw - 2 - 13, py + 2, ph - 4, br_totalH, brVis(ch), br_scroll);
+    int sy = cy + ch - 16;
+    thinSunken(cx + 2, sy, cw - 96, 15);
+    thinSunken(cx + cw - 92, sy, 90, 15);
+    char st[300];
+    if (br_loading) {
+        float p = (float)(g_now - br_loadStart) / br_loadDur;
+        const char *host = br_url;
+        if (p < 0.3f) snprintf(st, sizeof(st), "Finding site: %.*s", (int)strcspn(host, "/?"), host);
+        else snprintf(st, sizeof(st), "Opening page %s...", addr);
+        for (int k = 0; k < 10 && k < (int)(p * 11); k++) fill(cx + cw - 88 + k * 8.5f, sy + 3, 7, 9, K_NAVY);
+    } else {
+        snprintf(st, sizeof(st), "Done");
+        drawGlobe(cx + cw - 82, sy + 7.5f, 5, 0.6f);
+        text(cx + cw - 72, sy + 1, S_SM, K_BLACK, "Internet zone");
+    }
+    fitText(fit, sizeof(fit), st, S_SM, cw - 104);
+    text(cx + 6, sy + 1, S_SM, K_BLACK, fit);
+}
+static void brScrollBy(int d, int ch)
+{
+    br_scroll += d;
+    brClamp(ch);
+}
+static void brPress(int t, int lx, int ly)
+{
+    int cw = CW(t), ch = CH(t);
+    br_cap = 0;
+    for (int i = 0; i < 7; i++)
+        if (in(lx, ly, 2 + i * 28, 2, 26, 20)) {
+            switch (i) {
+            case 0: if (brCanBack()) { br_hp--; brOpen(br_hist[br_hp], false); } break;
+            case 1: if (brCanFwd()) { br_hp++; brOpen(br_hist[br_hp], false); } break;
+            case 2: if (br_loading) { br_loading = false; br_loadEnd = g_now; br_dirty = true; } break;
+            case 3: if (br_hp >= 0) brOpen(br_hist[br_hp], false); break;
+            case 4: brOpen(BR_HOME, true); break;
+            case 5: brOpen("www.searchy.web", true); break;
+            case 6: brOpen("favorites", true); break;
+            }
+            return;
+        }
+    if (in(lx, ly, 46, 24, cw - 76, 18)) { g_kbKind = KB_URL; return; }
+    if (in(lx, ly, cw - 28, 24, 26, 18)) { if (br_hp >= 0) brOpen(br_hist[br_hp], false); return; }
+    int ph = brPageH(ch), sbx = 2 + (cw - 4) - 2 - 13;
+    int part = scrollHit(lx, ly, sbx, BR_PAGE_Y + 2, ph - 4, br_totalH, brVis(ch), br_scroll);
+    if (part) {
+        br_cap = 2;
+        br_part = part;
+        br_rep = g_now + 350;
+        brScrollBy(part == 1 ? -20 : part == 2 ? 20 : part == 3 ? -brVis(ch) : brVis(ch), ch);
+        return;
+    }
+    if (in(lx, ly, 2, BR_PAGE_Y, cw - 4 - 15, ph)) {
+        br_cap = 1;
+        br_dragY0 = ly;
+        br_scroll0 = br_scroll;
+        br_moved = false;
+    }
+}
+static void brHold(int t, int lx, int ly)
+{
+    (void)lx;
+    if (br_cap == 1) {
+        int dy = ly - br_dragY0;
+        if (abs(dy) > 5) br_moved = true;
+        if (br_moved) { br_scroll = br_scroll0 - dy; brClamp(CH(t)); }
+    } else if (br_cap == 2 && (br_part == 1 || br_part == 2) && g_now > br_rep) {
+        br_rep = g_now + 60;
+        brScrollBy(br_part == 1 ? -12 : 12, CH(t));
+    }
+}
+static void brRelease(int t, int lx, int ly)
+{
+    (void)t;
+    if (br_cap == 1 && !br_moved) {
+        int x = lx - BR_OX, y = ly - (BR_PAGE_Y + 2) + br_scroll;
+        for (int i = 0; i < br_n; i++) {
+            BItem *it = &br_it[i];
+            if (it->type == LI_SEARCH && in(x, y, it->x, it->y, it->w, it->h)) { g_kbKind = KB_SEARCH; break; }
+            if (it->url && in(x, y, it->x, it->y - 1, it->w, it->h + 2)) {
+                char u[200];
+                snprintf(u, sizeof(u), "%s", it->url);
+                brOpen(u, true);
+                break;
+            }
+        }
+    }
+    br_cap = 0;
+}
+static void brInit(void)
+{
+    br_hn = 0;
+    br_hp = -1;
+    br_layoutSig = -1;
+    brOpen(BR_HOME, true);
+}
+
+/* ------------------------------------------------------------------ Task Manager */
+static int tm_sel = -1;
+static u8 tm_cpu[64];
+static int tm_cpuN = 0;
+static u64 tm_lastSample = 0;
+static float g_cpuPct = 0;
+static void tmTick(float pct)
+{
+    g_cpuPct = g_cpuPct * 0.8f + pct * 0.2f;
+    if (g_now - tm_lastSample < 250) return;
+    tm_lastSample = g_now;
+    if (tm_cpuN == 64) { memmove(tm_cpu, tm_cpu + 1, 63); tm_cpuN = 63; }
+    tm_cpu[tm_cpuN++] = (u8)(g_cpuPct > 100 ? 100 : g_cpuPct);
+}
+static void tmDraw(int t, int cx, int cy, int cw, int ch)
+{
+    (void)ch;
+    text(cx + 6, cy + 2, S_UI, K_BLACK, "Applications:");
+    int lx = cx + 6, ly = cy + 16, lw = 190, lh = 94;
+    sunken(lx, ly, lw, lh, K_WHITE);
+    raised(lx + 2, ly + 2, lw - 4 - 52, 14);
+    raised(lx + lw - 54, ly + 2, 52, 14);
+    text(lx + 6, ly + 3, S_SM, K_BLACK, "Task");
+    text(lx + lw - 50, ly + 3, S_SM, K_BLACK, "Status");
+    if (tm_sel >= tn) tm_sel = tn - 1;
+    for (int i = 0; i < tn && i < 5; i++) {
+        int ry = ly + 17 + i * 15, w = taskOrd[i];
+        bool sel = i == tm_sel;
+        if (sel) fill(lx + 2, ry, lw - 4, 15, K_NAVY);
+        drawIcon(WDEF[w].icon, lx + 4, ry - 1, 1);
+        char tt[64];
+        fitText(tt, sizeof(tt), W[w].title, S_SM + 0.02f, lw - 80);
+        text(lx + 22, ry + 1, S_SM + 0.02f, sel ? K_WHITE : K_BLACK, tt);
+        text(lx + lw - 50, ry + 1, S_SM + 0.02f, sel ? K_WHITE : K_BLACK, W[w].min ? "Minimized" : "Running");
+    }
+    if (tn > 5) textf(lx + 6, ly + lh - 14, S_SM, K_SHADOW, "...and %d more", tn - 5);
+    button(t, cx + 202, cy + 16, 82, 20, "End Task", S_UI, K_BLACK);
+    button(t, cx + 202, cy + 40, 82, 20, "Switch To", S_UI, K_BLACK);
+    button(t, cx + 202, cy + 64, 82, 20, "New Task...", S_UI, K_BLACK);
+    textf(cx + 204, cy + 92, S_SM, K_BLACK, "Tasks: %d", tn);
+
+    etchedH(cx + 6, cy + 120, cw - 12);
+    float lw2 = textW("Performance", S_SM) + 6;
+    fill(cx + 10, cy + 114, lw2, 12, K_FACE);
+    text(cx + 13, cy + 114, S_SM, K_BLACK, "Performance");
+    int gx = cx + 6, gy = cy + 128, gw = 100, gh = 40;
+    sunken(gx, gy, gw, gh, K_BLACK);
+    for (int k = 1; k < 4; k++) fill(gx + 2, gy + 2 + k * 9, gw - 4, 1, COL(0, 80, 0));
+    for (int k = 1; k < 8; k++) fill(gx + 2 + k * 12, gy + 2, 1, gh - 4, COL(0, 80, 0));
+    for (int k = 1; k < tm_cpuN && k < 48; k++) {
+        int i1 = tm_cpuN - k, i0 = i1 - 1;
+        if (i0 < 0) break;
+        float x1 = gx + gw - 3 - (k - 1) * 2, x0 = x1 - 2;
+        float y1 = gy + gh - 3 - tm_cpu[i1] * (gh - 6) / 100.0f, y0 = gy + gh - 3 - tm_cpu[i0] * (gh - 6) / 100.0f;
+        if (x0 < gx + 2) break;
+        C2D_DrawLine(x0, y0, COL(0, 255, 0), x1, y1, COL(0, 255, 0), 1, Z);
+    }
+    u64 up = (g_now - g_bootTime) / 1000;
+    u8 chg = 0;
+    PTMU_GetBatteryChargeState(&chg);
+    textf(cx + 114, cy + 126, S_SM + 0.02f, K_BLACK, "CPU usage: %d%%", (int)g_cpuPct);
+    textf(cx + 114, cy + 137, S_SM + 0.02f, K_BLACK, "Free memory: %lu KB", (unsigned long)(osGetMemRegionFree(MEMREGION_APPLICATION) / 1024));
+    textf(cx + 114, cy + 148, S_SM + 0.02f, K_BLACK, "Battery: %d%%%s", batteryPct(), chg ? " (charging)" : "");
+    textf(cx + 114, cy + 159, S_SM + 0.02f, K_BLACK, "Up time: %llu:%02llu:%02llu", up / 3600, (up / 60) % 60, up % 60);
+}
+static void tmPress(int t, int lx, int ly)
+{
+    (void)t;
+    for (int i = 0; i < tn && i < 5; i++)
+        if (in(lx, ly, 8, 33 + i * 15, 186, 15)) {
+            tm_sel = i;
+            if (dblTap(W_TASKMGR * 1000 + i)) { W[taskOrd[i]].min = false; bringTop(taskOrd[i]); }
+            return;
+        }
+    if (in(lx, ly, 202, 16, 82, 20) && tm_sel >= 0 && tm_sel < tn) { closeWin(taskOrd[tm_sel]); tm_sel = -1; return; }
+    if (in(lx, ly, 202, 40, 82, 20) && tm_sel >= 0 && tm_sel < tn) { int w = taskOrd[tm_sel]; W[w].min = false; bringTop(w); return; }
+    if (in(lx, ly, 202, 64, 82, 20)) { g_menuOpen = true; g_menuBot = g_src == SRC_BOT; g_subOpen = true; }
+}
+
+
 /* ------------------------------------------------------------------ app dispatch */
 static void appInit(int t)
 {
@@ -1956,6 +3355,8 @@ static void appInit(int t)
     case W_SHUTDOWN: sd_choice = 0; snprintf(W[t].title, sizeof(W[t].title), "Shut Down %s", g_osName); break;
     case W_WELCOME: g_tip = rand() % NTIPS; break;
     case W_ABOUT: snprintf(W[t].title, sizeof(W[t].title), "About %s", g_osName); break;
+    case W_BROWSER: snprintf(W[t].title, sizeof(W[t].title), "%s", g_browserName); brInit(); break;
+    case W_TASKMGR: tm_sel = -1; break;
     }
 }
 static void appDraw(int t, int cx, int cy, int cw, int ch)
@@ -1974,6 +3375,8 @@ static void appDraw(int t, int cx, int cy, int cw, int ch)
     case W_WELCOME: welcomeDraw(t, cx, cy, cw, ch); break;
     case W_SHUTDOWN: shutdownDraw(t, cx, cy, cw, ch); break;
     case W_MSG: msgDraw(t, cx, cy, cw, ch); break;
+    case W_BROWSER: brDraw(t, cx, cy, cw, ch); break;
+    case W_TASKMGR: tmDraw(t, cx, cy, cw, ch); break;
     }
 }
 static void appPress(int t, int lx, int ly)
@@ -1990,16 +3393,20 @@ static void appPress(int t, int lx, int ly)
     case W_WELCOME: welcomePress(t, lx, ly); break;
     case W_SHUTDOWN: shutdownPress(t, lx, ly); break;
     case W_MSG: msgPress(t, lx, ly); break;
+    case W_BROWSER: brPress(t, lx, ly); break;
+    case W_TASKMGR: tmPress(t, lx, ly); break;
     }
 }
 static void appHold(int t, int lx, int ly)
 {
     if (t == W_PAINT) paintHold(t, lx, ly);
     else if (t == W_EXPLORER) exHold(t, lx, ly);
+    else if (t == W_BROWSER) brHold(t, lx, ly);
 }
 static void appRelease(int t, int lx, int ly)
 {
     if (t == W_MINES) minesRelease(t, lx, ly);
+    else if (t == W_BROWSER) brRelease(t, lx, ly);
 }
 
 /* ================================================================== SHELL */
@@ -2034,18 +3441,36 @@ static void drawWindow(int t, bool active)
     appDraw(t, CX(t), CY(t), CW(t), CH(t));
 }
 
-/* desktop icons */
+/* desktop icons (top screen) */
 static const struct { int icon; const char *label; int win; } DESKICONS[] = {
     {IC_COMPUTER, "My Computer", W_MYCOMP}, {IC_RECYCLE, "Recycle Bin", W_RECYCLE},
-    {IC_FOLDER, "Explorer", W_EXPLORER},    {IC_NOTEPAD, "Notepad", W_NOTEPAD},
-    {IC_PAINT, "Paint", W_PAINT},           {IC_MINES, "Mines", W_MINES},
-    {IC_CALC, "Calculator", W_CALC},        {IC_CLOCK, "Clock", W_CLOCK},
+    {IC_BROWSER, g_browserName, W_BROWSER}, {IC_FOLDER, "Explorer", W_EXPLORER},
+    {IC_NOTEPAD, "Notepad", W_NOTEPAD},     {IC_PAINT, "Paint", W_PAINT},
+    {IC_MINES, "Mines", W_MINES},           {IC_CALC, "Calculator", W_CALC},
+    {IC_CLOCK, "Clock", W_CLOCK},           {IC_TASKMGR, "Task Manager", W_TASKMGR},
 };
 #define NDI ((int)(sizeof(DESKICONS) / sizeof(DESKICONS[0])))
+#define DI_W 64
+#define DI_H 53
 static int g_deskSel = -1;
-static void deskIconRect(int i, int *x, int *y) { *x = 4 + (i / 4) * 62; *y = 4 + (i % 4) * 52; }
+static void deskIconRect(int i, int *x, int *y) { *x = 2 + (i / 4) * DI_W; *y = 3 + (i % 4) * DI_H; }
+/* icon caption, centered on cx and wrapped onto at most two lines */
+static void drawIconLabel(const char *label, float cx, float y, float maxw, bool sel)
+{
+    int st[2], ln[2];
+    int n = wrapText(label, S_SM, maxw, st, ln, 2);
+    char tmp[48];
+    for (int k = 0; k < n; k++) {
+        int l = ln[k] > 47 ? 47 : ln[k];
+        memcpy(tmp, label + st[k], l);
+        tmp[l] = 0;
+        float w = textW(tmp, S_SM);
+        if (sel) fill(cx - w / 2 - 2, y + k * 10, w + 4, 11, K_NAVY);
+        text(cx - w / 2, y + k * 10, S_SM, K_WHITE, tmp);
+    }
+}
 
-/* start menu */
+/* start menu (opens on whichever screen its Start button was pressed on) */
 enum { A_NONE, A_PROGRAMS, A_DOCS, A_SETTINGS, A_HELP, A_SHUTDOWN, A_OPENWIN };
 typedef struct { int icon; const char *label; int action; int win; } MenuItem;
 static const MenuItem MAINMENU[] = {
@@ -2054,19 +3479,19 @@ static const MenuItem MAINMENU[] = {
     {-1, NULL, A_NONE, 0},                    {IC_SHUTDOWN, "Shut Down...", A_SHUTDOWN, 0},
 };
 static const MenuItem PROGMENU[] = {
-    {IC_CALC, "Calculator", A_OPENWIN, W_CALC},   {IC_CLOCK, "Clock", A_OPENWIN, W_CLOCK},
-    {IC_FOLDER, "Explorer", A_OPENWIN, W_EXPLORER}, {IC_MINES, "Mines", A_OPENWIN, W_MINES},
+    {IC_CALC, "Calculator", A_OPENWIN, W_CALC},        {IC_CLOCK, "Clock", A_OPENWIN, W_CLOCK},
+    {IC_FOLDER, "Explorer", A_OPENWIN, W_EXPLORER},    {IC_MINES, "Mines", A_OPENWIN, W_MINES},
     {IC_COMPUTER, "My Computer", A_OPENWIN, W_MYCOMP}, {IC_NOTEPAD, "Notepad", A_OPENWIN, W_NOTEPAD},
-    {IC_PAINT, "Paint", A_OPENWIN, W_PAINT},      {IC_LOGO, "Welcome", A_OPENWIN, W_WELCOME},
+    {IC_PAINT, "Paint", A_OPENWIN, W_PAINT},           {IC_TASKMGR, "Task Manager", A_OPENWIN, W_TASKMGR},
+    {IC_BROWSER, g_browserName, A_OPENWIN, W_BROWSER}, {IC_LOGO, "Welcome", A_OPENWIN, W_WELCOME},
 };
 #define NMAIN ((int)(sizeof(MAINMENU) / sizeof(MAINMENU[0])))
 #define NPROG ((int)(sizeof(PROGMENU) / sizeof(PROGMENU[0])))
 #define MENU_W 132
 #define ITEM_H 22
 #define SEP_H 8
-#define SUB_W 112
+#define SUB_W 124
 #define SUB_H 20
-static bool g_menuOpen = false, g_subOpen = false;
 static int menuH(void)
 {
     int h = 6;
@@ -2119,7 +3544,13 @@ static bool menuPress(int px, int py)
     }
     return false;
 }
-static void drawMenu(void)
+/* highlight under the top-screen cursor, or under the stylus / A button press */
+static bool menuHl(bool bot, int x, int y, int w, int h)
+{
+    if (!bot && in((int)g_curX, (int)g_curY, x, y, w, h)) return true;
+    return g_ptr.down && g_src == (bot ? SRC_BOT : SRC_TOP) && g_cap != CAP_APP && in(g_ptr.x, g_ptr.y, x, y, w, h);
+}
+static void drawMenu(bool bot)
 {
     int my = menuY(), mh = menuH();
     raised(0, my, MENU_W, mh);
@@ -2136,9 +3567,7 @@ static void drawMenu(void)
     for (int i = 0; i < NMAIN; i++) {
         int y = menuItemY(i);
         if (!MAINMENU[i].label) { etchedH(26, y + 3, MENU_W - 30); continue; }
-        bool hl = (MAINMENU[i].action == A_PROGRAMS && g_subOpen) ||
-                  (g_showCursor && in((int)g_curX, (int)g_curY, 24, y, MENU_W - 27, ITEM_H)) ||
-                  (g_ptr.down && in(g_ptr.x, g_ptr.y, 24, y, MENU_W - 27, ITEM_H));
+        bool hl = (MAINMENU[i].action == A_PROGRAMS && g_subOpen) || menuHl(bot, 24, y, MENU_W - 27, ITEM_H);
         if (hl) fill(24, y, MENU_W - 27, ITEM_H, K_NAVY);
         drawIcon(MAINMENU[i].icon, 28, y + 3, 1);
         text(50, y + (ITEM_H - lineH(S_UI)) / 2, S_UI, hl ? K_WHITE : K_BLACK, MAINMENU[i].label);
@@ -2152,37 +3581,38 @@ static void drawMenu(void)
         raised(sx, sy, SUB_W, NPROG * SUB_H + 6);
         for (int i = 0; i < NPROG; i++) {
             int y = sy + 3 + i * SUB_H;
-            bool hl = (g_showCursor && in((int)g_curX, (int)g_curY, sx + 3, y, SUB_W - 6, SUB_H)) ||
-                      (g_ptr.down && in(g_ptr.x, g_ptr.y, sx + 3, y, SUB_W - 6, SUB_H));
+            bool hl = menuHl(bot, sx + 3, y, SUB_W - 6, SUB_H);
             if (hl) fill(sx + 3, y, SUB_W - 6, SUB_H, K_NAVY);
             drawIcon(PROGMENU[i].icon, sx + 6, y + 2, 1);
-            text(sx + 26, y + (SUB_H - lineH(S_UI)) / 2, S_UI, hl ? K_WHITE : K_BLACK, PROGMENU[i].label);
+            char lb[48];
+            fitText(lb, sizeof(lb), PROGMENU[i].label, S_UI, SUB_W - 32);
+            text(sx + 26, y + (SUB_H - lineH(S_UI)) / 2, S_UI, hl ? K_WHITE : K_BLACK, lb);
         }
     }
 }
 
-/* taskbar */
+/* taskbar (drawn on both screens; sw = screen width) */
 #define START_W 52
 #define TRAY_W 64
-static void taskBtnGeom(int *x0, int *bw)
+static void taskBtnGeom(int sw, int *x0, int *bw)
 {
-    int area = BOT_W - START_W - TRAY_W - 10;
+    int area = sw - START_W - TRAY_W - 10;
     *x0 = START_W + 5;
     *bw = tn ? (area - (tn - 1) * 2) / tn : 0;
-    if (*bw > 90) *bw = 90;
+    if (*bw > 96) *bw = 96;
 }
-static void drawTaskbar(void)
+static void drawTaskbar(int sw, bool bot)
 {
-    fill(0, DESK_H, BOT_W, TASK_H, K_FACE);
-    fill(0, DESK_H, BOT_W, 1, K_LIGHT);
-    fill(0, DESK_H + 1, BOT_W, 1, K_WHITE);
+    fill(0, DESK_H, sw, TASK_H, K_FACE);
+    fill(0, DESK_H, sw, 1, K_LIGHT);
+    fill(0, DESK_H + 1, sw, 1, K_WHITE);
     int by = DESK_H + 3, bh = TASK_H - 5;
-    if (g_menuOpen) pressedB(2, by, START_W - 2, bh); else raised(2, by, START_W - 2, bh);
-    int d = g_menuOpen;
+    int d = g_menuOpen && g_menuBot == bot;
+    if (d) pressedB(2, by, START_W - 2, bh); else raised(2, by, START_W - 2, bh);
     drawIcon(IC_LOGO, 5 + d, by + 2 + d, 1);
     textB(23 + d, by + (bh - lineH(S_UI)) / 2 + d, S_UI, K_BLACK, "Start");
     int x0, bw;
-    taskBtnGeom(&x0, &bw);
+    taskBtnGeom(sw, &x0, &bw);
     int top = topWin();
     for (int i = 0; i < tn; i++) {
         int t = taskOrd[i], x = x0 + i * (bw + 2);
@@ -2199,7 +3629,7 @@ static void drawTaskbar(void)
         }
     }
     /* tray */
-    int tx = BOT_W - TRAY_W - 2;
+    int tx = sw - TRAY_W - 2;
     thinSunken(tx, by, TRAY_W, bh);
     u8 lvl = 5, chg = 0;
     PTMU_GetBatteryLevel(&lvl);
@@ -2213,24 +3643,37 @@ static void drawTaskbar(void)
     timeStr(ts, sizeof(ts), false);
     textR(tx + TRAY_W - 4, by + (bh - lineH(S_SM)) / 2, S_SM, K_BLACK, ts);
 }
+static void taskbarPress(int px, int py, int sw, bool bot)
+{
+    if (in(px, py, 2, DESK_H + 3, START_W - 2, TASK_H - 5)) { g_menuOpen = true; g_menuBot = bot; g_subOpen = false; return; }
+    int x0, bw;
+    taskBtnGeom(sw, &x0, &bw);
+    for (int i = 0; i < tn; i++) {
+        int t = taskOrd[i], x = x0 + i * (bw + 2);
+        if (in(px, py, x, DESK_H + 3, bw, TASK_H - 5)) {
+            if (t == topWin() && !W[t].min) W[t].min = true;
+            else { W[t].min = false; bringTop(t); }
+            return;
+        }
+    }
+    int tx = sw - TRAY_W - 2;
+    if (in(px, py, tx, DESK_H + 3, TRAY_W, TASK_H - 5) && dblTap(-5)) openWin(W_CLOCK);
+}
 
+/* ------------------------------------------------------------------ top screen: the desktop */
 static void drawDesktop(void)
 {
-    fill(0, 0, BOT_W, DESK_H, deskColor());
+    fill(0, 0, TOP_W, DESK_H, deskColor());
     for (int i = 0; i < NDI; i++) {
         int x, y;
         deskIconRect(i, &x, &y);
         bool sel = i == g_deskSel;
-        if (sel) drawIconTint(DESKICONS[i].icon, x + 15, y, 2, K_NAVY, 0.5f);
-        else drawIcon(DESKICONS[i].icon, x + 15, y, 2);
-        float w = textW(DESKICONS[i].label, S_SM);
-        float lx = x + 31 - w / 2;
-        if (sel) fill(lx - 2, y + 34, w + 4, 12, K_NAVY);
-        text(lx, y + 34, S_SM, K_WHITE, DESKICONS[i].label);
+        if (sel) drawIconTint(DESKICONS[i].icon, x + DI_W / 2 - 16, y, 2, K_NAVY, 0.5f);
+        else drawIcon(DESKICONS[i].icon, x + DI_W / 2 - 16, y, 2);
+        drawIconLabel(DESKICONS[i].label, x + DI_W / 2, y + 33, DI_W - 4, sel);
     }
 }
-
-static void drawBottomDesk(void)
+static void drawTop(void)
 {
     drawDesktop();
     int modal = topModal(), top = topWin();
@@ -2239,16 +3682,114 @@ static void drawBottomDesk(void)
         if (W[t].min || t == modal) continue;
         drawWindow(t, t == top);
     }
-    drawTaskbar();
-    if (g_menuOpen) drawMenu();
+    drawTaskbar(TOP_W, false);
+    if (g_menuOpen && !g_menuBot) drawMenu(false);
     if (modal >= 0) {
         /* dither-ish dim, like the old shutdown screen */
-        for (int y = 0; y < SCR_H; y += 2) fill(0, y, BOT_W, 1, COLA(0, 0, 0, 110));
+        for (int y = 0; y < SCR_H; y += 2) fill(0, y, TOP_W, 1, COLA(0, 0, 0, 110));
         drawWindow(modal, true);
     }
+    drawCursor(g_curX, g_curY);
+}
+
+/* ------------------------------------------------------------------ bottom screen: touch panel
+ * Shows the active program enlarged for the stylus, with a title strip and the taskbar.
+ * With no program open it shows a launcher. */
+#define BH_H 18
+#define BAPP_H (DESK_H - BH_H)
+enum { BC_NONE, BC_APP, BC_CLOSE, BC_MIN, BC_UI };
+static int g_bcap = BC_NONE, g_bx, g_by, g_launchSel = -1;
+
+static const struct { int icon; const char *label; int win; } LAUNCH[] = {
+    {IC_COMPUTER, "My Computer", W_MYCOMP}, {IC_BROWSER, g_browserName, W_BROWSER},
+    {IC_FOLDER, "Explorer", W_EXPLORER},    {IC_NOTEPAD, "Notepad", W_NOTEPAD},
+    {IC_PAINT, "Paint", W_PAINT},           {IC_MINES, "Mines", W_MINES},
+    {IC_CALC, "Calculator", W_CALC},        {IC_CLOCK, "Clock", W_CLOCK},
+    {IC_TASKMGR, "Task Manager", W_TASKMGR}, {IC_RECYCLE, "Recycle Bin", W_RECYCLE},
+    {IC_SETTINGS, "Display", W_DISPLAY},    {IC_HELP, "Welcome", W_WELCOME},
+};
+#define NLAUNCH ((int)(sizeof(LAUNCH) / sizeof(LAUNCH[0])))
+static void launchRect(int i, int *x, int *y) { *x = (i % 4) * 80; *y = BH_H + (i / 4) * 66; }
+
+static int botFocus(void)
+{
+    int m = topModal();
+    return m >= 0 ? m : topWin();
+}
+static void botGeom(int t, float *s, float *bx, float *by)
+{
+    float cw = CW(t), ch = CH(t), sc = BOT_W / cw;
+    if (BAPP_H / ch < sc) sc = BAPP_H / ch;
+    if (sc > 1.6f) sc = 1.6f;
+    *s = sc;
+    *bx = floorf((BOT_W - cw * sc) / 2);
+    *by = floorf(BH_H + (BAPP_H - ch * sc) / 2);
+}
+static void botLocal(int t, int tx, int ty, int *lx, int *ly)
+{
+    float s, bx, by;
+    botGeom(t, &s, &bx, &by);
+    *lx = (int)floorf((tx - bx) / s);
+    *ly = (int)floorf((ty - by) / s);
+}
+static void hdrBtnRect(int which, int *x, int *y)
+{
+    *y = 2;
+    *x = which == 0 ? BOT_W - 19 : BOT_W - 37;
+}
+static void drawBottom(void)
+{
+    int f = botFocus(), modal = topModal();
+    fill(0, 0, BOT_W, DESK_H, deskColor());
+    if (f >= 0) {
+        float s, bx, by;
+        botGeom(f, &s, &bx, &by);
+        float w = CW(f) * s, h = CH(f) * s;
+        winFrame(bx - 3, by - 3, w + 6, h + 6);
+        C2D_ViewTranslate(bx, by);
+        C2D_ViewScale(s, s);
+        C2D_ViewTranslate(-CX(f), -CY(f));
+        appDraw(f, CX(f), CY(f), CW(f), CH(f));
+        C2D_ViewReset();
+        /* title strip */
+        fill(0, 0, BOT_W, BH_H, K_NAVY);
+        drawIcon(WDEF[f].icon, 2, 1, 1);
+        int nb = WDEF[f].minimizable ? 2 : 1;
+        char tt[64];
+        fitText(tt, sizeof(tt), W[f].title, S_UI, BOT_W - 26 - nb * 18);
+        textB(21, (BH_H - lineH(S_UI)) / 2, S_UI, K_WHITE, tt);
+        for (int b = 0; b < nb; b++) {
+            int x, y;
+            hdrBtnRect(b, &x, &y);
+            bool d = g_ptr.down && g_src == SRC_BOT && g_bcap == (b == 0 ? BC_CLOSE : BC_MIN) && in(g_bx, g_by, x - 2, 0, 20, BH_H);
+            if (d) pressedB(x, y, 16, 14); else raised(x, y, 16, 14);
+            if (b == 0) {
+                C2D_DrawLine(x + 4 + d, y + 3 + d, K_BLACK, x + 11 + d, y + 10 + d, K_BLACK, 1.6f, Z);
+                C2D_DrawLine(x + 11 + d, y + 3 + d, K_BLACK, x + 4 + d, y + 10 + d, K_BLACK, 1.6f, Z);
+            } else fill(x + 4 + d, y + 9 + d, 7, 2, K_BLACK);
+        }
+    } else {
+        fill(0, 0, BOT_W, BH_H, K_NAVY);
+        drawIcon(IC_LOGO, 2, 1, 1);
+        textB(21, (BH_H - lineH(S_UI)) / 2, S_UI, K_WHITE, g_osName);
+        textR(BOT_W - 5, (BH_H - lineH(S_SM)) / 2, S_SM, COL(190, 200, 255), "Tap a program to open it");
+        for (int i = 0; i < NLAUNCH; i++) {
+            int x, y;
+            launchRect(i, &x, &y);
+            bool d = g_launchSel == i && g_ptr.down && g_src == SRC_BOT && in(g_bx, g_by, x, y, 80, 66);
+            if (d) drawIconTint(LAUNCH[i].icon, x + 24, y + 6, 2, K_NAVY, 0.5f);
+            else drawIcon(LAUNCH[i].icon, x + 24, y + 6, 2);
+            drawIconLabel(LAUNCH[i].label, x + 40, y + 41, 76, d);
+        }
+    }
+    drawTaskbar(BOT_W, true);
+    if (g_menuOpen && g_menuBot) drawMenu(true);
+    if (modal >= 0)
+        for (int y = DESK_H; y < SCR_H; y += 2) fill(0, y, BOT_W, 1, COLA(0, 0, 0, 110));
 }
 
 /* ------------------------------------------------------------------ pointer input */
+/* top screen: Circle Pad cursor + A */
 static void onPress(int px, int py)
 {
     g_cap = CAP_OTHER;
@@ -2258,26 +3799,12 @@ static void onPress(int px, int py)
         if (!in(px, py, w->x, w->y, w->w, w->h)) { sndDing(); return; }
     }
     if (modal < 0 && g_menuOpen) {
-        if (menuPress(px, py)) return;
+        if (!g_menuBot && menuPress(px, py)) return;
+        bool here = !g_menuBot;
         g_menuOpen = g_subOpen = false;
-        if (in(px, py, 2, DESK_H + 3, START_W - 2, TASK_H - 5)) return; /* tapping Start again closes */
+        if (here && in(px, py, 2, DESK_H + 3, START_W - 2, TASK_H - 5)) return; /* pressing Start again closes */
     }
-    if (modal < 0 && py >= DESK_H) {
-        if (in(px, py, 2, DESK_H + 3, START_W - 2, TASK_H - 5)) { g_menuOpen = true; g_subOpen = false; return; }
-        int x0, bw;
-        taskBtnGeom(&x0, &bw);
-        for (int i = 0; i < tn; i++) {
-            int t = taskOrd[i], x = x0 + i * (bw + 2);
-            if (in(px, py, x, DESK_H + 3, bw, TASK_H - 5)) {
-                if (t == topWin() && !W[t].min) W[t].min = true;
-                else { W[t].min = false; bringTop(t); }
-                return;
-            }
-        }
-        int tx = BOT_W - TRAY_W - 2;
-        if (in(px, py, tx, DESK_H + 3, TRAY_W, TASK_H - 5) && dblTap(-5)) openWin(W_CLOCK);
-        return;
-    }
+    if (modal < 0 && py >= DESK_H) { taskbarPress(px, py, TOP_W, false); return; }
     for (int i = zn - 1; i >= 0; i--) {
         int t = zord[i];
         Win *w = &W[t];
@@ -2305,7 +3832,7 @@ static void onPress(int px, int py)
     for (int i = 0; i < NDI; i++) {
         int x, y;
         deskIconRect(i, &x, &y);
-        if (in(px, py, x, y, 62, 48)) {
+        if (in(px, py, x, y, DI_W, DI_H - 2)) {
             g_deskSel = i;
             if (dblTap(-100 - i)) openWin(DESKICONS[i].win);
             return;
@@ -2320,7 +3847,7 @@ static void onHold(int px, int py)
         w->x = px - g_dragDX;
         w->y = py - g_dragDY;
         if (w->x < 40 - w->w) w->x = 40 - w->w;
-        if (w->x > BOT_W - 40) w->x = BOT_W - 40;
+        if (w->x > TOP_W - 40) w->x = TOP_W - 40;
         if (w->y < 0) w->y = 0;
         if (w->y > DESK_H - TITLE_H - 4) w->y = DESK_H - TITLE_H - 4;
     } else if (g_cap == CAP_APP && W[g_capWin].open) {
@@ -2343,145 +3870,158 @@ static void onRelease(int px, int py)
     g_capWin = -1;
 }
 
+/* bottom screen: the stylus. Touches on the enlarged program are turned into desktop
+ * coordinates of its window, so programs work the same on both screens. */
+static void botPress(int tx, int ty)
+{
+    g_bx = tx;
+    g_by = ty;
+    g_ptr.x = tx;
+    g_ptr.y = ty;
+    g_cap = CAP_OTHER;
+    g_bcap = BC_UI;
+    g_launchSel = -1;
+    int modal = topModal(), f = botFocus();
+    if (g_menuOpen) {
+        if (g_menuBot && modal < 0 && menuPress(tx, ty)) return;
+        bool here = g_menuBot;
+        g_menuOpen = g_subOpen = false;
+        if (here && in(tx, ty, 2, DESK_H + 3, START_W - 2, TASK_H - 5)) return;
+    }
+    if (ty >= DESK_H) {
+        if (modal >= 0) sndDing();
+        else taskbarPress(tx, ty, BOT_W, true);
+        return;
+    }
+    if (f < 0) {
+        for (int i = 0; i < NLAUNCH; i++) {
+            int x, y;
+            launchRect(i, &x, &y);
+            if (in(tx, ty, x, y, 80, 66)) { g_launchSel = i; return; }
+        }
+        return;
+    }
+    if (ty < BH_H) {
+        int nb = WDEF[f].minimizable ? 2 : 1;
+        for (int b = 0; b < nb; b++) {
+            int x, y;
+            hdrBtnRect(b, &x, &y);
+            if (in(tx, ty, x - 2, 0, 20, BH_H)) { g_bcap = b == 0 ? BC_CLOSE : BC_MIN; g_capWin = f; return; }
+        }
+        return;
+    }
+    int lx, ly;
+    botLocal(f, tx, ty, &lx, &ly);
+    if (!in(lx, ly, 0, 0, CW(f), CH(f))) return;
+    g_bcap = BC_APP;
+    g_cap = CAP_APP;
+    g_capWin = f;
+    g_ptr.x = CX(f) + lx;
+    g_ptr.y = CY(f) + ly;
+    appPress(f, lx, ly);
+}
+static void botHold(int tx, int ty)
+{
+    g_bx = tx;
+    g_by = ty;
+    if (g_bcap == BC_APP && g_capWin >= 0 && W[g_capWin].open) {
+        int lx, ly;
+        botLocal(g_capWin, tx, ty, &lx, &ly);
+        g_ptr.x = CX(g_capWin) + lx;
+        g_ptr.y = CY(g_capWin) + ly;
+        appHold(g_capWin, lx, ly);
+    } else if (g_bcap != BC_APP) {
+        g_ptr.x = tx;
+        g_ptr.y = ty;
+    }
+}
+static void botRelease(void)
+{
+    int tx = g_bx, ty = g_by;
+    if (g_bcap == BC_APP && g_capWin >= 0 && W[g_capWin].open) {
+        int lx, ly;
+        botLocal(g_capWin, tx, ty, &lx, &ly);
+        appRelease(g_capWin, lx, ly);
+    } else if ((g_bcap == BC_CLOSE || g_bcap == BC_MIN) && g_capWin >= 0 && W[g_capWin].open) {
+        int x, y;
+        hdrBtnRect(g_bcap == BC_CLOSE ? 0 : 1, &x, &y);
+        if (in(tx, ty, x - 2, 0, 20, BH_H)) {
+            if (g_bcap == BC_CLOSE) closeWin(g_capWin);
+            else W[g_capWin].min = true;
+        }
+    } else if (g_bcap == BC_UI && g_launchSel >= 0) {
+        int x, y;
+        launchRect(g_launchSel, &x, &y);
+        if (in(tx, ty, x, y, 80, 66)) openWin(LAUNCH[g_launchSel].win);
+    }
+    g_launchSel = -1;
+    g_bcap = BC_NONE;
+    g_cap = CAP_NONE;
+    g_capWin = -1;
+}
+
 static void deskInput(void)
 {
-    /* cursor movement */
+    /* top-screen cursor */
     circlePosition cp;
     hidCircleRead(&cp);
     float dx = 0, dy = 0;
-    if (abs(cp.dx) > 18) dx = cp.dx / 30.0f;
-    if (abs(cp.dy) > 18) dy = -cp.dy / 30.0f;
+    if (abs(cp.dx) > 18) dx = cp.dx / 26.0f;
+    if (abs(cp.dy) > 18) dy = -cp.dy / 26.0f;
     if (g_kHeld & KEY_DLEFT) dx -= 2;
     if (g_kHeld & KEY_DRIGHT) dx += 2;
     if (g_kHeld & KEY_DUP) dy -= 2;
     if (g_kHeld & KEY_DDOWN) dy += 2;
-    if (dx || dy) {
-        g_curX += dx; g_curY += dy;
-        if (g_curX < 0) g_curX = 0;
-        if (g_curY < 0) g_curY = 0;
-        if (g_curX > BOT_W - 1) g_curX = BOT_W - 1;
-        if (g_curY > SCR_H - 1) g_curY = SCR_H - 1;
-        g_showCursor = true;
-    }
-    /* hover-open Programs submenu with cursor */
-    if (g_menuOpen && g_showCursor && in((int)g_curX, (int)g_curY, 0, menuItemY(0), MENU_W, ITEM_H)) g_subOpen = true;
+    g_curX += dx;
+    g_curY += dy;
+    if (g_curX < 0) g_curX = 0;
+    if (g_curY < 0) g_curY = 0;
+    if (g_curX > TOP_W - 1) g_curX = TOP_W - 1;
+    if (g_curY > SCR_H - 1) g_curY = SCR_H - 1;
+    /* hover-open Programs submenu with the cursor */
+    if (g_menuOpen && !g_menuBot && in((int)g_curX, (int)g_curY, 0, menuItemY(0), MENU_W, ITEM_H)) g_subOpen = true;
 
     touchPosition tp;
     hidTouchRead(&tp);
-    bool tdown = g_kHeld & KEY_TOUCH;
-    bool adown = g_kHeld & KEY_A;
-    bool down = tdown || adown;
-    int px, py;
-    if (tdown) { px = tp.px; py = tp.py; g_curX = px; g_curY = py; g_showCursor = false; }
-    else if (adown) { px = (int)g_curX; py = (int)g_curY; }
-    else { px = g_ptr.x; py = g_ptr.y; }
-
-    bool wasDown = g_ptr.down;
-    g_ptr.x = px; g_ptr.y = py;
-    if (down && !wasDown) { g_ptr.down = true; onPress(px, py); }
-    else if (down && wasDown) onHold(px, py);
-    else if (!down && wasDown) { g_ptr.down = false; onRelease(px, py); }
+    bool tdown = g_kHeld & KEY_TOUCH, adown = g_kHeld & KEY_A;
+    int cx = (int)g_curX, cy = (int)g_curY;
+    if (!g_ptr.down) {
+        if (tdown) {
+            g_src = SRC_BOT;
+            g_ptr.down = true;
+            botPress(tp.px, tp.py);
+        } else if (adown) {
+            g_src = SRC_TOP;
+            g_ptr.down = true;
+            g_ptr.x = cx;
+            g_ptr.y = cy;
+            onPress(cx, cy);
+        }
+    } else if (g_src == SRC_BOT) {
+        if (tdown) botHold(tp.px, tp.py);
+        else { g_ptr.down = false; botRelease(); }
+    } else {
+        g_ptr.x = cx;
+        g_ptr.y = cy;
+        if (adown) onHold(cx, cy);
+        else { g_ptr.down = false; onRelease(cx, cy); }
+    }
 
     if (g_kDown & KEY_START) {
-        if (topModal() < 0) { g_menuOpen = !g_menuOpen; g_subOpen = false; }
+        if (topModal() < 0) {
+            if (g_menuOpen) g_menuOpen = g_subOpen = false;
+            else { g_menuOpen = true; g_menuBot = g_src == SRC_BOT; g_subOpen = false; }
+        }
+    }
+    if ((g_kDown & KEY_SELECT) && topModal() < 0) { /* Ctrl+Alt+Del */
+        g_menuOpen = g_subOpen = false;
+        openWin(W_TASKMGR);
     }
     if (g_kDown & KEY_B) {
         if (g_menuOpen) g_menuOpen = g_subOpen = false;
         else if (W[W_MSG].open) closeWin(W_MSG);
         else if (W[W_SHUTDOWN].open) closeWin(W_SHUTDOWN);
     }
-}
-
-/* ------------------------------------------------------------------ top screen */
-static void topWindow(int x, int y, int w, int h, const char *title, int icon)
-{
-    winFrame(x, y, w, h);
-    C2D_DrawRectangle(x + 3, y + 3, Z, w - 6, 18, K_NAVY, K_NAVY, K_NAVY, K_NAVY);
-    drawIcon(icon, x + 5, y + 4, 1);
-    textB(x + 25, y + 3 + (18 - lineH(0.48f)) / 2, 0.48f, K_WHITE, title);
-}
-static void drawTopMonitor(void)
-{
-    fill(0, 0, TOP_W, SCR_H, deskColor());
-    int top = topWin();
-    if (top == W_PAINT) {
-        topWindow(30, 6, 340, 228, "Paint - Zoom 200%", IC_PAINT);
-        sunken(37, 30, 326, 206 - 6, K_SHADOW);
-        C2D_Image img = {&g_paintTex, &g_paintSub};
-        C2D_DrawImageAt(img, 40, 33, Z, NULL, 2, 1.94f);
-        return;
-    }
-    if (top == W_NOTEPAD) {
-        topWindow(10, 6, 380, 228, W[W_NOTEPAD].title, IC_NOTEPAD);
-        sunken(16, 28, 368, 200, K_WHITE);
-        int st[256], ln[256];
-        float sc = 0.5f, lh = 16;
-        int n = wrapText(np_text, sc, 356, st, ln, 256);
-        int vis = 12, first = np_scroll;
-        if (first > n - vis) first = n - vis;
-        if (first < 0) first = 0;
-        char tmp[256];
-        for (int r = 0; r < vis && first + r < n; r++) {
-            int i = first + r, l = ln[i] > 255 ? 255 : ln[i];
-            memcpy(tmp, np_text + st[i], l);
-            tmp[l] = 0;
-            text(22, 32 + r * lh, sc, K_BLACK, tmp);
-        }
-        if (!np_text[0]) text(22, 32, sc, K_SHADOW, "(empty document - tap the text area below to type)");
-        return;
-    }
-    /* system monitor */
-    { char b[64]; snprintf(b, sizeof(b), "%s - System Monitor", g_osName); topWindow(16, 10, 368, 220, b, IC_COMPUTER); }
-    int cx = 22, cy = 34;
-    drawLogo(cx + 14, cy + 10, 52);
-    char ts[32];
-    timeStr(ts, sizeof(ts), true);
-    text(cx + 84, cy + 2, 1.0f, K_BLACK, ts);
-    time_t now = time(NULL);
-    struct tm *tm = gmtime(&now);
-    textf(cx + 86, cy + 34, 0.5f, K_BLACK, "%s, %s %d, %d", WDAYS[tm->tm_wday], MONTHS[tm->tm_mon], tm->tm_mday, tm->tm_year + 1900);
-    etchedH(cx + 6, cy + 74, 344);
-
-    u8 lvl = 0, chg = 0;
-    PTMU_GetBatteryLevel(&lvl);
-    PTMU_GetBatteryChargeState(&chg);
-    int y = cy + 84;
-    text(cx + 10, y, S_UI + 0.04f, K_BLACK, "Battery:");
-    sunken(cx + 80, y, 122, 14, K_WHITE);
-    int lv = lvl > 5 ? 5 : lvl;
-    for (int i = 0; i < lv; i++) fill(cx + 83 + i * 24, y + 3, 21, 8, lv <= 1 ? K_RED : K_NAVY);
-    text(cx + 210, y, S_UI + 0.04f, K_BLACK, chg ? "Charging" : (lv <= 1 ? "Low" : "On battery"));
-
-    y += 22;
-    text(cx + 10, y, S_UI + 0.04f, K_BLACK, "Wireless:");
-    u8 ws = osGetWifiStrength();
-    for (int i = 0; i < 3; i++) {
-        int bh = 4 + i * 4;
-        fill(cx + 82 + i * 8, y + 13 - bh, 6, bh, i < ws ? COL(0, 128, 0) : K_SHADOW);
-    }
-    text(cx + 112, y, S_UI + 0.04f, K_BLACK, ws ? "Connected" : "No signal");
-
-    y += 22;
-    text(cx + 10, y, S_UI + 0.04f, K_BLACK, "SD Card:");
-    if (mc_total) {
-        char a[24], b[24];
-        sizeStr(a, sizeof(a), mc_free);
-        sizeStr(b, sizeof(b), mc_total);
-        sunken(cx + 80, y, 122, 14, K_WHITE);
-        int used = (int)(118 * (double)(mc_total - mc_free) / (double)mc_total);
-        fill(cx + 82, y + 2, used, 10, K_NAVY);
-        textf(cx + 210, y, S_UI + 0.04f, K_BLACK, "%s free of %s", a, b);
-    } else text(cx + 80, y, S_UI + 0.04f, K_BLACK, "Unknown");
-
-    y += 22;
-    u64 up = (g_now - g_bootTime) / 1000;
-    textf(cx + 10, y, S_UI + 0.04f, K_BLACK, "Uptime:");
-    textf(cx + 80, y, S_UI + 0.04f, K_BLACK, "%lluh %02llum %02llus", up / 3600, (up / 60) % 60, up % 60);
-    textf(cx + 210, y, S_UI + 0.04f, K_BLACK, "Windows open: %d", tn);
-
-    fill(cx + 6, cy + 176, 344, 16, K_TIP);
-    frame4(cx + 6, cy + 176, 344, 16, K_BLACK, K_BLACK, K_TIP, K_TIP);
-    text(cx + 10, cy + 177, S_SM + 0.02f, K_BLACK, "START: Start menu   Stylus / Circle Pad + A: click   B: close   L/R: flag");
 }
 
 /* boot & shutdown screens
@@ -2706,6 +4246,14 @@ static void loadTheme(void)
         }
         fclose(f);
     }
+    f = themeOpen("browser.txt");
+    if (f) {
+        if (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0]) snprintf(g_browserName, sizeof(g_browserName), "%s", line);
+        }
+        fclose(f);
+    }
     g_biosN = 0;
     f = themeOpen("bios.txt");
     if (f) {
@@ -2750,11 +4298,11 @@ int main(void)
     gfxInitDefault();
     romfsInit(); /* fails harmlessly when the build has no RomFS */
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
-    C2D_Init(12000);
+    C2D_Init(20000);
     C2D_Prepare();
     g_top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
     g_bot = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
-    g_tbuf = C2D_TextBufNew(16384);
+    g_tbuf = C2D_TextBufNew(32768);
     fontEnsureMapped();
     g_font = fontGetSystemFont();
     if (fontGetInfo(g_font)->lineFeed > 0) g_lineFeed = fontGetInfo(g_font)->lineFeed;
@@ -2791,10 +4339,11 @@ int main(void)
             break;
         case ST_DESK:
             deskInput();
+            brTick();
             break;
         case ST_SHUTWAIT:
             if (el > 2600) {
-                if (g_afterShut == 1) { closeAll(); g_menuOpen = false; setState(ST_POST); }
+                if (g_afterShut == 1) { closeAll(); g_menuOpen = g_subOpen = false; setState(ST_POST); }
                 else setState(ST_SAFE);
             }
             break;
@@ -2803,6 +4352,7 @@ int main(void)
             break;
         }
         if (g_pendingKbd) { g_pendingKbd = false; npKeyboard(); }
+        if (g_kbKind != KB_NONE) { int k = g_kbKind; g_kbKind = KB_NONE; brKeyboard(k); }
         if (g_quit) break;
         paintSync();
 
@@ -2811,11 +4361,12 @@ int main(void)
 
         C2D_TargetClear(g_top, K_BLACK);
         C2D_SceneBegin(g_top);
+        C2D_ViewReset();
         el = g_now - g_stateT;
         switch (g_state) {
         case ST_POST: drawPost(el); break;
         case ST_SPLASH: drawSplash(el); break;
-        case ST_DESK: drawTopMonitor(); break;
+        case ST_DESK: drawTop(); break;
         case ST_SHUTWAIT:
             if (g_shutPic.ok) { drawPic(&g_shutPic, 0, 0, TOP_W, SCR_H); break; }
             drawSplash(el);
@@ -2832,11 +4383,9 @@ int main(void)
 
         C2D_TargetClear(g_bot, K_BLACK);
         C2D_SceneBegin(g_bot);
+        C2D_ViewReset();
         switch (g_state) {
-        case ST_DESK:
-            drawBottomDesk();
-            if (g_showCursor) drawCursor(g_curX, g_curY);
-            break;
+        case ST_DESK: drawBottom(); break;
         case ST_SPLASH:
             { char b[64]; snprintf(b, sizeof(b), "Starting %s...", g_osName); textC(BOT_W / 2, 110, 0.5f, K_FACE, b); }
             break;
@@ -2846,6 +4395,7 @@ int main(void)
         default: break;
         }
         C3D_FrameEnd(0);
+        tmTick(C3D_GetProcessingTime() * 100.0f / 16.7f);
     }
 
     if (g_audio) { ndspChnWaveBufClear(0); ndspExit(); linearFree(g_snd); }
