@@ -701,12 +701,40 @@ static void drawLogo(float x, float y, float s)
     fill(x + 2, y + 2, 2, p * 0.4f, COLA(255, 255, 255, 200));
 }
 
+/* the classic arrow pointer: white with a black outline and a drop shadow, drawn pixel for
+ * pixel from a small texture so it stays sharp. The hotspot is the tip (top-left). */
+static const char *CURSOR_ART[19] = {
+    "k...........", "kk..........", "kwk.........", "kwwk........", "kwwwk.......",
+    "kwwwwk......", "kwwwwwk.....", "kwwwwwwk....", "kwwwwwwwk...", "kwwwwwwwwk..",
+    "kwwwwwwwwwk.", "kwwwwwwkkkkk", "kwwwkwwk....", "kwwkkwwk....", "kwk..kwwk...",
+    "kk...kwwk...", "k.....kwwk..", "......kwwk..", ".......kk...",
+};
+static C3D_Tex g_cursorTex;
+static Tex3DS_SubTexture g_cursorSub = {16, 24, 0.0f, 1.0f, 0.5f, 1.0f - 24 / 32.0f};
+static void buildCursor(void)
+{
+    C3D_TexInit(&g_cursorTex, 32, 32, GPU_RGBA8);
+    C3D_TexSetFilter(&g_cursorTex, GPU_NEAREST, GPU_NEAREST);
+    u32 *px = (u32 *)g_cursorTex.data;
+    memset(px, 0, 32 * 32 * 4);
+    /* shadow: the arrow's shape, offset down and to the right */
+    static const struct { int d; u8 a; } SH[2] = {{2, 60}, {1, 200}};
+    for (int k = 0; k < 2; k++)
+        for (int y = 0; y < 19; y++)
+            for (int x = 0; x < 12; x++)
+                if (CURSOR_ART[y][x] != '.') px[tileOff(x + SH[k].d, y + SH[k].d, 32)] = texCol(0, 0, 0, SH[k].a);
+    for (int y = 0; y < 19; y++)
+        for (int x = 0; x < 12; x++) {
+            char c = CURSOR_ART[y][x];
+            if (c == 'k') px[tileOff(x, y, 32)] = texCol(0, 0, 0, 255);
+            else if (c == 'w') px[tileOff(x, y, 32)] = texCol(255, 255, 255, 255);
+        }
+    C3D_TexFlush(&g_cursorTex);
+}
 static void drawCursor(float x, float y)
 {
-    C2D_DrawTriangle(x, y, K_BLACK, x, y + 17, K_BLACK, x + 12, y + 12, K_BLACK, Z);
-    fill(x + 4, y + 12, 4, 8, K_BLACK);
-    C2D_DrawTriangle(x + 1, y + 2.5f, K_WHITE, x + 1, y + 14.5f, K_WHITE, x + 9.5f, y + 11, K_WHITE, Z);
-    fill(x + 5, y + 12, 2, 6, K_WHITE);
+    C2D_Image img = {&g_cursorTex, &g_cursorSub};
+    C2D_DrawImageAt(img, floorf(x), floorf(y), Z, NULL, 1, 1);
 }
 
 static void timeStr(char *out, int sz, bool secs)
@@ -4311,6 +4339,7 @@ int main(void)
     audioInit();
     srand(time(NULL));
     buildIcons();
+    buildCursor();
     paintInitTex();
     loadSettings();
     mcInit();
@@ -4401,6 +4430,7 @@ int main(void)
     if (g_audio) { ndspChnWaveBufClear(0); ndspExit(); linearFree(g_snd); }
     C3D_TexDelete(&g_paintTex);
     C3D_TexDelete(&g_iconTex);
+    C3D_TexDelete(&g_cursorTex);
     ptmuExit();
     romfsExit();
     C2D_TextBufDelete(g_tbuf);
